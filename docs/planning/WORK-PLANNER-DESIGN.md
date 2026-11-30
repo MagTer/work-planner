@@ -444,6 +444,7 @@ Unless marked as decided, the choices below are inferences, each open to reversa
 | J8 | **Decided by the operator, 2026-11-30:** an admin may import without the anonymizer into any workspace, the canonical one included (*"i den här demon spelar riktiga namn ingen roll"*). Visitors stay forced on (`D2`). | The first version refused unanonymized imports into canonical, which was stricter than `D2`. That refusal is withdrawn. |
 | J9 | The upload is the raw workbook body (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), not multipart. | One file per request; no multipart parser dependency. |
 | J10 | **Decided by the operator, 2026-11-30:** team names pass the anonymizer untouched (*"team namn kan få vara intakta med, det är inget hemligt"*). | The PR #7 review noted that a team named after a person would leak, and a version on this branch scrubbed team names. That was withdrawn on the operator's word. |
+| J11 | **Decided by the operator, 2026-11-30:** visitor imports keep fully synthetic names, as `work-planner:WORK-PLANNER-D2` says (*"Kör på påhittade namn som D2 säger"*). The alternative, keeping real first names with synthetic surnames, was rejected: it would store real first names in Postgres, and in a small organisation a first name plus team and role often identifies a person. |  |
 
 The `.xlsx` export follows the same sheet layout, and what that layout cannot hold is listed
 at the top of `src/server/xlsx/export.ts`. The JSON export is lossless.
