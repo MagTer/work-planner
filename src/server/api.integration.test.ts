@@ -962,9 +962,9 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       ['2026-12-01', teamId('Walter'), 1],
       ['2026-12-08', teamId('Walter'), 2],
       ['2026-12-15', teamId('Walter'), 3],
-      // 2026-12-22 and 2026-12-29 are freeze slots and do not use up the turn.
-      ['2027-01-12', teamId('Walter'), 4],
-      ['2027-01-19', teamId('Engage'), 1],
+      // Freeze weeks use up the turn too: dev/test deploys still need a lead (operator, 2026-11-30).
+      ['2026-12-22', teamId('Walter'), 4],
+      ['2026-12-29', teamId('Engage'), 1],
     ]);
 
     const badTeam = await app.inject({
