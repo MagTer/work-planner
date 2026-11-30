@@ -1098,9 +1098,10 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
         headers: { 'content-type': XLSX, ...(cookie ? { cookie } : {}) },
         payload,
       });
+    // Hyphen pieces and glued possessives count: a whole-word check cannot see those leaks.
     const leaks = (text: string) =>
-      FIXTURE_NAMES.flatMap((n) => [n, ...n.split(' ')]).filter((p) =>
-        new RegExp(`(?<![\\p{L}\\p{N}])${p}(?![\\p{L}\\p{N}])`, 'u').test(text),
+      FIXTURE_NAMES.flatMap((n) => [n, ...n.split(/[\s-]+/)]).filter((p) =>
+        new RegExp(`(?<![\\p{L}\\p{N}])${p}(?:s|:s|')?(?![\\p{L}\\p{N}])`, 'iu').test(text),
       );
 
     try {
