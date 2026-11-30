@@ -2,7 +2,23 @@ import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import {
+  addDays,
+  aggregateWeekly,
+  CapacityIndex,
+  capacityQuerySchema,
+  computeDailyCapacity,
   createAbsenceSchema,
+  daysBetween,
+  DEFAULT_ENGINE_OPTIONS,
+  ENGINE_MAX_RANGE_DAYS,
+  evaluateFindings,
+  findingsQuerySchema,
+  leadCandidatesQuerySchema,
+  planRotation,
+  rankLeadCandidates,
+  RotationError,
+  rotationRequestSchema,
+  todayInTimeZone,
   createDeploySlotSchema,
   createHolidayCalendarSchema,
   createHolidayEntrySchema,
@@ -80,6 +96,12 @@ interface WriteContext {
 }
 
 const idParamSchema = z.object({ id: uuidSchema });
+
+/**
+ * Timezone that decides what "today" is when a findings request does not say: the operation
+ * the workbook planned runs on Swedish time (its Operations band is the Swedish calendar).
+ */
+const OPERATIONS_TIME_ZONE = 'Europe/Stockholm';
 const loginBodySchema = z.object({ password: z.string().min(1).max(256) });
 
 const dateRangeQuerySchema = z.object({
@@ -144,6 +166,11 @@ class ApiHttpError extends Error {
 function handleApiError(err: unknown, reply: FastifyReply) {
   if (err instanceof ApiHttpError) {
     return reply.code(err.statusCode).send({ error: err.message });
+  }
+  if (err instanceof RotationError) {
+    return reply
+      .code(err.code === 'anchor_slot_not_found' ? 404 : 400)
+      .send({ error: err.message, code: err.code });
   }
   if (err instanceof ZodError) {
     return reply.code(400).send({
@@ -1349,6 +1376,131 @@ export function registerApiRoutes(
         throw new ApiHttpError(404, 'Deploy slot not found');
       }
       return { status: 204 };
+      });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- Capacity, rotation & collision engine (work-planner:WORK-PLANNER-U3) ---
+  // Every judgement below is made by src/shared/engine; these handlers only load records,
+  // bound the request and hand the result back.
+
+  async function loadEngineIndex(workspace: WorkspaceRecord): Promise<CapacityIndex> {
+    const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+    return new CapacityIndex(records, DEFAULT_ENGINE_OPTIONS);
+  }
+
+  function assertRangeWithinLimit(from: string, to: string): void {
+    if (to < from) throw new ApiHttpError(400, 'to must be on or after from');
+    if (daysBetween(from, to) + 1 > ENGINE_MAX_RANGE_DAYS) {
+      throw new ApiHttpError(400, `Range exceeds ${ENGINE_MAX_RANGE_DAYS} days`);
+    }
+  }
+
+  app.get('/api/capacity', async (request, reply) => {
+    try {
+      const query = capacityQuerySchema.parse(request.query);
+      assertRangeWithinLimit(query.from, query.to);
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const index = await loadEngineIndex(workspace);
+      const days = computeDailyCapacity(index, query.from, query.to);
+      return {
+        from: query.from,
+        to: query.to,
+        granularity: query.granularity,
+        operationsCalendarCode: index.options.operationsCalendarCode,
+        operationsCalendarFound: index.hasOperationsCalendar(),
+        ...(query.granularity === 'week' ? { weeks: aggregateWeekly(days) } : { days }),
+      };
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.get('/api/findings', async (request, reply) => {
+    try {
+      const query = findingsQuerySchema.parse(request.query);
+      const today = query.today ?? todayInTimeZone(new Date(), OPERATIONS_TIME_ZONE);
+      const from = query.from ?? today;
+      const to = query.to ?? addDays(from, query.horizonDays);
+      assertRangeWithinLimit(from, to);
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const index = await loadEngineIndex(workspace);
+      return evaluateFindings(index, { from, to, today, horizonDays: query.horizonDays });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.get('/api/deploy-slots/:id/lead-candidates', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const { roles } = leadCandidatesQuerySchema.parse(request.query);
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const index = await loadEngineIndex(workspace);
+      const slot = index.workspace.deploySlots.find((s) => s.id === id);
+      if (!slot) throw new ApiHttpError(404, 'Deploy slot not found');
+      return { slot, candidates: rankLeadCandidates(index, slot, { roles }) };
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/deploy-slots/rotation/preview', async (request, reply) => {
+    try {
+      const body = rotationRequestSchema.parse(request.body);
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const index = await loadEngineIndex(workspace);
+      const assignments = planRotation({
+        slots: index.workspace.deploySlots,
+        teams: index.workspace.teams,
+        ...body,
+      });
+      return { assignments };
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/deploy-slots/rotation/apply', async (request, reply) => {
+    try {
+      const body = rotationRequestSchema.parse(request.body);
+      return await withWriteContext(request, reply, async (ctx) => {
+        const index = await loadEngineIndex(ctx.workspace);
+        const assignments = planRotation({
+          slots: index.workspace.deploySlots,
+          teams: index.workspace.teams,
+          ...body,
+          anchorSlotId: remapId(ctx, body.anchorSlotId),
+          teamId: remapId(ctx, body.teamId),
+        });
+        const slotsById = new Map(index.workspace.deploySlots.map((s) => [s.id, s]));
+
+        // A lead who is not a member of the slot's new team is cleared rather than kept: the
+        // lead-team change is the point of the request, and the ranker proposes a new lead
+        // (inferred, not decided: I9 in §6 of docs/planning/WORK-PLANNER-DESIGN.md).
+        const changes = assignments
+          .filter((a) => a.changed)
+          .map((a) => {
+            const leadPersonId = slotsById.get(a.slotId)?.leadPersonId ?? null;
+            const lead = leadPersonId ? index.peopleById.get(leadPersonId) : undefined;
+            const keepLead = lead?.teams.some((t) => t.teamId === a.teamId) ?? false;
+            return { ...a, leadPersonId: keepLead ? leadPersonId : null };
+          });
+
+        await db.transaction(async (tx) => {
+          for (const c of changes) {
+            await tx
+              .update(deploySlots)
+              .set({ leadTeamId: c.teamId, leadPersonId: c.leadPersonId })
+              .where(
+                and(eq(deploySlots.id, c.slotId), eq(deploySlots.workspaceId, ctx.workspace.id)),
+              );
+          }
+        });
+
+        return { status: 200, body: { updated: changes.length, changes } };
       });
     } catch (err) {
       return handleApiError(err, reply);

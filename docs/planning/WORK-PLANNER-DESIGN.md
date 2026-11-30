@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2]
+units_done: [U1, U2, U3]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -379,3 +379,28 @@ For each date $d$ and person $p$:
 | **U6** | `work-planner` (`todo`) | `U2`, `U3` | **Macro Årshjul View & Period/Ceremony Manager (`R1`, `R5`).** Interactive SVG circular annual wheel + switchable 12-month quarterly swimlane view displaying HR cycles (`Q1`–`Q4`), release windows (`EBP`, `CoroPak`), deploy freeze windows, recurring ceremonies, reminder→deadline arcs, and click-through drill-down into the micro timeline for any segment or month. |
 | **U7** | `work-planner` (`todo`) | `U5`, `U6` | **Import/Sandbox UI, container hardening, Playwright E2E & `v0.1.0` release (`R8`, `R9`).** `.xlsx` import wizard with dry-run summary & anonymizer toggle, sandbox banner (*"Sandbox mode — Reset / Admin unlock"*), multi-stage `Dockerfile` (`UID 1001`, read-only rootfs compatible), Playwright E2E suite covering Årshjul → collision drill-down → absence edit → `.xlsx` import, tag `v0.1.0` (`release` skill) and verify digest on `ghcr.io/magter/work-planner`. |
 | **U8** | `home-server` (`chat`) | `U7` | **Deploy PoC on `talos-lab-01` at `workplanner.ternstrom.net` (`D1`, `D6`, `home-server:ADR-030`, `home-server:ADR-031`).** Verify live RAM headroom on `talos-lab-01` / `pve-02`; add `work-planner-pg` (`2GiB`, inside the `8 GiB` free on `scsi2`), `public_allowed = true` and `workplanner.ternstrom.net` (`auth: "public"`) in `terraform/lab` (applied from `ops`, followed by `cloudflare-export.sh export ternstrom.net`); add `clusters/base/work-planner/` + `clusters/lab/apps/work-planner/` + operator-encrypted `clusters/lab/secrets/work-planner.enc.yaml` + `CERT_HOSTS` entry (`clusters/prod/` untouched); pass `check-manifest-auth.py`, `cluster-admission-check.sh` and `backup-k8s-selftest.sh`; verify live `https://workplanner.ternstrom.net`, `k8s-probe.sh lab gate` & `path`, sandbox isolation, `.xlsx` import with anonymization, and Postgres restart recovery. Commits carry `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`. |
+
+---
+
+## 6. `U3` engine — interpretations made while building (2026-11-30)
+
+The plan fixes *which* rules exist (`R2`, `R4`); these choices of *how* each one judges were made
+while building `work-planner:WORK-PLANNER-U3` (`src/shared/engine/`). None was decided by the operator. Each is
+an inference from the source named and stays open to reversal; the code comment at each site
+points here.
+
+| # | Choice | Inferred from |
+|---|---|---|
+| I1 | A breach of a floor by *confirmed* availability is `error`; one reached only if every preliminary absence happens is `warning`. | `R4.1` asks to show both numbers; `F4.1` (preliminary must not read as confirmed). |
+| I2 | Role floors are judged on weekdays that are not public holidays or bridge days in the operations calendar (`SE`), and on any day with a shipping deploy. | `R3.3` (Swedish red days form the global Operations band); judging every red day would flag the whole organisation absent. |
+| I3 | On a shipping deploy day the role floor is the higher of `min_available_weekdays` and `min_available_deploy_days`. | A deploy day is also a weekday; the schema does not say the deploy floor replaces the weekday one. |
+| I4 | Every `impacting_event` and `release` item collides with an overlapping deploy (`warning`); demos, HR items and ceremonies never do. | `R4.4` names EBP/CoroPak, Innovation week and Roadmap fusion; the schema has no per-item impact flag and the workbook calls the whole sheet *Impacting Events*. |
+| I5 | A `bugfix_only` slot inside a `freeze_window` is not a collision; a `deploy` slot is (`error`, `warning` if the window is tentative). | The seed's *Summer Deploy Pause (Bugfix Only)* window and `Deploy Schedule!E` (`Bugfix only`). |
+| I6 | The Deploy Lead is judged on the deploy day and the next weekday (a Friday deploy is followed up on Monday). | `R4.3` says "deploy date or day after"; a weekend follow-up day would excuse every Friday deploy. |
+| I7 | A passed deadline is not reported as overdue. | The model records no completion, so overdue and done cannot be told apart. |
+| I8 | Lead candidates are every active member of the lead team, ranked by coverage, then worst-case days available that week; `?roles=` narrows them. | `R2` ranks "members of the active Deploy Lead Team"; the workbook's `Deploy Lead` column is empty, so no role convention could be read. |
+| I9 | Applying a rotation clears a slot's lead when that person is not a member of the slot's new lead team. | `R2` couples lead and team; keeping a non-member would plant a `lead_not_in_team` finding. |
+
+Not in `U3`: expanding `recurrence_rule` templates into a new planning year (`R5`). The unit's
+deliverable names reminder/deadline alerts only. Recurrence belongs with the period manager in
+`U6` unless the operator says otherwise.

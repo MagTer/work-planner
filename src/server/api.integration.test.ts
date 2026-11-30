@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { WorkspaceSnapshot } from '../shared/index.js';
+import type { Evaluation, LeadCandidate, WorkspaceSnapshot } from '../shared/index.js';
 import { buildApp } from './app.js';
 import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
@@ -855,5 +855,163 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     } finally {
       await cappedApp.close();
     }
+  });
+  it('computes capacity, ranks leads, plans rotation and reports every planted seed collision (work-planner:WORK-PLANNER-U3)', async () => {
+    await resetCanonicalWorkspace(dbHandle.db);
+    const snap = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const teamId = (name: string) => snap.teams.find((t) => t.name === name)!.id;
+    const personName = (id: string | null) => snap.people.find((p) => p.id === id)?.displayName;
+    const slotOn = (date: string) => snap.deploySlots.find((s) => s.deployDate === date)!;
+
+    // Daily capacity: Platform on 2026-12-08 (lead on vacation, one preliminary, one half day).
+    const capRes = await app.inject({
+      method: 'GET',
+      url: '/api/capacity?from=2026-12-08&to=2026-12-08',
+    });
+    expect(capRes.statusCode).toBe(200);
+    const cap = capRes.json<{ days: Array<{ teams: Array<{ teamId: string; developers: unknown }> }> }>();
+    expect(cap.days[0]!.teams.find((t) => t.teamId === teamId('Platform'))!.developers).toEqual({
+      total: 3.5,
+      confirmed: 2,
+      worstCase: 1,
+    });
+    const weekRes = await app.inject({
+      method: 'GET',
+      url: '/api/capacity?from=2026-12-07&to=2026-12-20&granularity=week',
+    });
+    expect(weekRes.json<{ weeks: Array<{ week: string }> }>().weeks.map((w) => w.week)).toEqual([
+      '2026-W50',
+      '2026-W51',
+    ]);
+
+    // Findings over December, judged from 2026-11-30.
+    const findRes = await app.inject({
+      method: 'GET',
+      url: '/api/findings?from=2026-11-30&to=2026-12-31&today=2026-11-30',
+    });
+    expect(findRes.statusCode).toBe(200);
+    const evaluation = findRes.json<Evaluation>();
+    expect(evaluation.unknowns).toEqual([]);
+    const summary = evaluation.findings.map((f) => {
+      const d = f.details as Record<string, unknown>;
+      const tag =
+        (d.reason as string | undefined) ??
+        (d.role as string | undefined) ??
+        (d.problems as string[] | undefined)?.join('+') ??
+        (d.phase as string | undefined);
+      return `${f.date} ${f.severity} ${f.rule} ${tag}`;
+    });
+    expect(summary).toEqual(
+      expect.arrayContaining([
+        '2026-12-01 warning deploy_event_collision impacting_event',
+        '2026-12-01 warning upcoming_reminder_or_deadline deadline_approaching',
+        '2026-12-08 error deploy_lead_missing_or_absent lead_unavailable',
+        '2026-12-08 warning deploy_team_low_capacity below_min_devs',
+        '2026-12-08 warning deploy_event_collision impacting_event',
+        '2026-12-15 error deploy_lead_missing_or_absent unassigned',
+        '2026-12-15 error role_floor_breach Support',
+        '2026-12-15 warning role_floor_breach Infra',
+        '2026-12-18 info upcoming_reminder_or_deadline reminder_active',
+      ]),
+    );
+    // Freeze-status slots over Christmas ship nothing, so they collide with nothing.
+    expect(summary.filter((x) => x.startsWith('2026-12-22') || x.startsWith('2026-12-29'))).toEqual(
+      [],
+    );
+    // Today defaults to the server's Stockholm date; the range is bounded.
+    expect((await app.inject({ method: 'GET', url: '/api/findings' })).statusCode).toBe(200);
+    const tooLong = await app.inject({
+      method: 'GET',
+      url: '/api/capacity?from=2026-01-01&to=2028-12-31',
+    });
+    expect(tooLong.statusCode).toBe(400);
+    const backwards = await app.inject({
+      method: 'GET',
+      url: '/api/findings?from=2026-12-31&to=2026-12-01&today=2026-11-30',
+    });
+    expect(backwards.statusCode).toBe(400);
+
+    // Lead candidates for 2026-12-08: the assigned lead ranks last.
+    const slot1208 = slotOn('2026-12-08');
+    const candRes = await app.inject({
+      method: 'GET',
+      url: `/api/deploy-slots/${slot1208.id}/lead-candidates?roles=Developer`,
+    });
+    expect(candRes.statusCode).toBe(200);
+    const candidates = candRes.json<{ candidates: LeadCandidate[] }>().candidates;
+    expect(candidates.map((c) => [c.displayName, c.coverage.status])).toEqual([
+      ['Aarav Kulkarni', 'available'],
+      ['Lukas Bergqvist', 'limited'],
+      ['Klara Ekberg', 'limited'],
+      ['Oskar Nyström', 'unavailable'],
+    ]);
+    expect(personName(slot1208.leadPersonId)).toBe('Oskar Nyström');
+
+    // Rotation: hand 2026-12-01 to Walter and ripple. Preview writes nothing.
+    const slot1201 = slotOn('2026-12-01');
+    const rotation = { anchorSlotId: slot1201.id, teamId: teamId('Walter') };
+    const preview = await app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots/rotation/preview',
+      payload: rotation,
+    });
+    expect(preview.statusCode).toBe(200);
+    const assignments = preview.json<{ assignments: Array<{ deployDate: string; teamId: string; turnPosition: number }> }>().assignments;
+    expect(assignments.slice(0, 5).map((a) => [a.deployDate, a.teamId, a.turnPosition])).toEqual([
+      ['2026-12-01', teamId('Walter'), 1],
+      ['2026-12-08', teamId('Walter'), 2],
+      ['2026-12-15', teamId('Walter'), 3],
+      // 2026-12-22 and 2026-12-29 are freeze slots and do not use up the turn.
+      ['2027-01-12', teamId('Walter'), 4],
+      ['2027-01-19', teamId('Engage'), 1],
+    ]);
+
+    const badTeam = await app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots/rotation/preview',
+      payload: { ...rotation, teamId: teamId('OtD') },
+    });
+    expect(badTeam.statusCode).toBe(400);
+    expect(badTeam.json<{ code: string }>().code).toBe('team_not_in_rotation');
+
+    // Apply as a visitor: forks a sandbox, rewrites it, leaves canonical alone.
+    const applyRes = await app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots/rotation/apply',
+      payload: rotation,
+    });
+    expect(applyRes.statusCode).toBe(200);
+    expect(applyRes.headers['x-sandbox-forked']).toBe('true');
+    const sandboxCookie = extractCookieHeader(applyRes.headers['set-cookie'], 'wp_sandbox')!;
+    const applied = applyRes.json<{ updated: number; changes: Array<{ leadPersonId: string | null }> }>();
+    expect(applied.updated).toBeGreaterThan(0);
+
+    const sandboxSnap = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie: sandboxCookie } })
+    ).json<WorkspaceSnapshot>();
+    const sbTeam = (name: string) => sandboxSnap.teams.find((t) => t.name === name)!.id;
+    const sb1201 = sandboxSnap.deploySlots.find((s) => s.deployDate === '2026-12-01')!;
+    expect(sb1201.leadTeamId).toBe(sbTeam('Walter'));
+    // The old lead is not a Walter member, so the lead is cleared for a new pick.
+    expect(sb1201.leadPersonId).toBeNull();
+
+    const canonicalAfter = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    expect(canonicalAfter.deploySlots.find((s) => s.id === slot1201.id)!.leadTeamId).toBe(
+      slot1201.leadTeamId,
+    );
+
+    // The sandbox's findings now see the unassigned lead on 2026-12-01.
+    const sbFindings = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/findings?from=2026-12-01&to=2026-12-01&today=2026-11-30',
+        headers: { cookie: sandboxCookie },
+      })
+    ).json<Evaluation>();
+    expect(
+      sbFindings.findings.some(
+        (f) => f.rule === 'deploy_lead_missing_or_absent' && f.date === '2026-12-01',
+      ),
+    ).toBe(true);
   });
 });

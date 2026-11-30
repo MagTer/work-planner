@@ -10,5 +10,9 @@ multi-country holiday calendars, and `.xlsx` import/export).
 - **Worktrees (`agent-config:ADR-014`):** `~/dev/work-planner` follows `origin/main` and takes no commits. Every change happens in `~/worktrees/work-planner-<name>`.
 - **Pull-request gate:** `main` is protected by `pr-gate` (`"review_path": "pr"`). Open a pull request for every change; both `test` and `review` checks must pass before merge.
 - **No real PII in git (`work-planner:WORK-PLANNER-D2`):** This repository is public. Never commit real employee or manager names, emails, or real `.xlsx` uploads as test fixtures; generate synthetic fixtures only.
-- **Judgements in code:** Capacity, availability, rotation and collision warnings are computed deterministically in shared TypeScript (`src/shared`) with unit tests, never guessed.
+- **Judgements in code:** Capacity, availability, rotation and collision warnings are computed deterministically in shared TypeScript (`src/shared/engine`) with unit tests, never guessed. Rule interpretations not decided by the operator are listed in §6 of the plan.
+- **Verification:** `npm ci --ignore-scripts`, `npm run typecheck`, `npm test`, `npm run build` (what `.github/workflows/ci.yml` runs).
+  - **Trap:** without `TEST_DATABASE_URL` the Postgres integration suite is *skipped* and `npm test` still passes. Run it locally against a throwaway database whose name ends in `_test`, with `REQUIRE_DB_TESTS=1` so a missing URL fails instead of skipping:
+    `docker run -d --rm --name wp-test-pg -e POSTGRES_USER=work_planner -e POSTGRES_PASSWORD=work_planner -e POSTGRES_DB=work_planner_test -p 127.0.0.1:55432:5432 postgres:16.14-alpine`, then
+    `TEST_DATABASE_URL=postgres://work_planner:work_planner@127.0.0.1:55432/work_planner_test REQUIRE_DB_TESTS=1 npm test`.
 - **Cluster deployment (`home-server`):** Kubernetes manifests, Talos storage, SOPS secrets and the `workplanner.ternstrom.net` route live in `MagTer/home-server` (`work-planner:WORK-PLANNER-U8`, commits there carry `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`).

@@ -18,5 +18,5 @@
     "sourceMap": true
   },
   "include": ["src/shared/**/*.ts", "src/server/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"]
+  "exclude": ["src/**/*.test.ts", "src/**/__fixtures__/**"]
 }
