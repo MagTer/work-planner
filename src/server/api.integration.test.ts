@@ -8,6 +8,7 @@ import { runMigrations } from './db/migrate.js';
 import { workspaces } from './db/schema.js';
 import { ensureCanonicalWorkspace, resetCanonicalWorkspace } from './db/seed.js';
 import { buildFixtureWorkbook, FIXTURE_NAMES } from './xlsx/__fixtures__/teamPlanning.js';
+import { buildWorkbookXlsx, type ExportRecords } from './xlsx/export.js';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const REQUIRE_DB_TESTS = process.env.REQUIRE_DB_TESTS === '1';
@@ -1213,6 +1214,52 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       await resetCanonicalWorkspace(dbHandle.db);
     } finally {
       await xApp.close();
+    }
+
+    // Seventh PR #7 review: a commit must not exceed Postgres's ~65,534 values per statement.
+    // 6,000 demo items (13 values each) and 2,000 people in 12 teams (24,000 memberships, 3
+    // values each) are each over that limit in a single INSERT.
+    const big: ExportRecords = {
+      teams: Array.from({ length: 12 }, (_, i) => ({
+        id: `t${i}`, workspaceId: 'w', name: `Team ${i}`, shortCode: `T${i}`, color: '#000000',
+        participatesInDeployRotation: false, rotationOrder: null, minDevsOnDeploy: 0,
+      })),
+      people: Array.from({ length: 2000 }, (_, i) => ({
+        id: `p${i}`, workspaceId: 'w', displayName: `Person ${i}`, role: 'Developer', managerName: null,
+        calendarId: 'c', active: true, teams: Array.from({ length: 12 }, (_, t) => ({ teamId: `t${t}`, weight: 1 / 12 })),
+      })),
+      calendars: [{ id: 'c', workspaceId: 'w', code: 'SE', name: 'SE', entries: [] }],
+      absences: [],
+      roleCapacityRules: [],
+      deploySlots: [{ id: 's', workspaceId: 'w', deployDate: '2026-01-06', status: 'deploy', leadTeamId: null, leadPersonId: null, comment: null }],
+      planningItems: Array.from({ length: 6000 }, (_, i) => ({
+        id: `i${i}`, workspaceId: 'w', stream: 'demo' as const, processArea: null, title: `Demo ${i}`,
+        startDate: `2026-${String(1 + (i % 12)).padStart(2, '0')}-10`, endDate: `2026-${String(1 + (i % 12)).padStart(2, '0')}-10`,
+        reminderDate: null, deadlineDate: null, isTentative: false, ownerRole: null, recurrenceRule: null, notes: null,
+      })),
+    };
+    const bigApp = buildApp({
+      logger: false, db: dbHandle.db, checkDb: dbHandle.checkHealth, nodeEnv: 'test',
+      sandboxTtlMs: 24 * 60 * 60 * 1000, sandboxMaxActive: 10,
+    });
+    try {
+      const bigCommit = await bigApp.inject({
+        method: 'POST',
+        url: '/api/import/xlsx?mode=commit',
+        headers: { 'content-type': XLSX },
+        payload: Buffer.from(buildWorkbookXlsx(big)),
+      });
+      expect(bigCommit.statusCode).toBe(200);
+      const bigCookie = extractCookieHeader(bigCommit.headers['set-cookie'], 'wp_sandbox')!;
+      const bigSnap = (
+        await bigApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie: bigCookie } })
+      ).json<WorkspaceSnapshot>();
+      expect(bigSnap.planningItems).toHaveLength(6000);
+      expect(bigSnap.people).toHaveLength(2000);
+      expect(bigSnap.people.reduce((n, p) => n + p.teams.length, 0)).toBe(24000);
+      expect(bigSnap.people.every((p) => p.teams.length === 12)).toBe(true);
+    } finally {
+      await bigApp.close();
     }
 
     // R8: per-IP import budget.

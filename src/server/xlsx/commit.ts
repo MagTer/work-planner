@@ -1,5 +1,10 @@
 // Writes an ImportPlan into a workspace, replacing everything the workspace held. Runs inside
 // the caller's transaction so a failed import leaves the workspace as it was.
+//
+// Every insert is batched. Postgres and postgres.js accept at most 65,534 bound values per
+// statement, and nothing upstream caps items, holiday entries, slots or memberships at that
+// scale: 6,000 demo rows or 2,000 people in 12 teams each failed as a 500 in one INSERT
+// (seventh PR #7 review, reproduced by the integration test before this change).
 
 import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../db/client.js';
@@ -16,7 +21,14 @@ import {
 } from '../db/schema.js';
 import type { ImportPlan } from './import.js';
 
+/** Rows per INSERT: 1,000 rows × at most 14 columns stays far below 65,534 values. */
+const BATCH_ROWS = 1000;
+
 const cap = (s: string | null, n: number) => (s === null ? null : s.slice(0, n));
+
+function* batches<T>(rows: T[]): Generator<T[]> {
+  for (let i = 0; i < rows.length; i += BATCH_ROWS) yield rows.slice(i, i + BATCH_ROWS);
+}
 
 export async function replaceWorkspaceContents(
   tx: AppDatabase,
@@ -38,51 +50,46 @@ export async function replaceWorkspaceContents(
       .values({ workspaceId, code: cal.code, name: cal.name })
       .returning({ id: holidayCalendars.id });
     calendarIdByCode.set(cal.code, row!.id);
-    if (cal.entries.length) {
-      await tx.insert(holidayEntries).values(
-        cal.entries.map((e) => ({ calendarId: row!.id, ...e, name: e.name.slice(0, 140) })),
-      );
-    }
+    const entries = cal.entries.map((e) => ({ calendarId: row!.id, ...e, name: e.name.slice(0, 140) }));
+    for (const batch of batches(entries)) await tx.insert(holidayEntries).values(batch);
   }
 
+  // Ids are matched back by the returned name, never by RETURNING row order. Names are unique
+  // per import: the importer dedupes people and teams after cutting them to these widths.
   const teamIdByName = new Map<string, string>();
-  if (plan.teams.length) {
-    const rows = await tx
-      .insert(teams)
-      .values(plan.teams.map((t) => ({ workspaceId, ...t, name: t.name.slice(0, 100) })))
-      .returning({ id: teams.id, name: teams.name });
+  for (const batch of batches(plan.teams.map((t) => ({ workspaceId, ...t, name: t.name.slice(0, 100) })))) {
+    const rows = await tx.insert(teams).values(batch).returning({ id: teams.id, name: teams.name });
     for (const r of rows) teamIdByName.set(r.name, r.id);
   }
   const teamId = (name: string | null) => (name ? (teamIdByName.get(name.slice(0, 100)) ?? null) : null);
 
   const personIdByName = new Map<string, string>();
-  if (plan.people.length) {
+  const peopleRows = plan.people.map((p) => ({
+    workspaceId,
+    displayName: p.displayName.slice(0, 120),
+    role: p.role.slice(0, 80),
+    managerName: cap(p.managerName, 120),
+    calendarId: calendarIdByCode.get(p.calendarCode)!,
+    active: true,
+  }));
+  for (const batch of batches(peopleRows)) {
     const rows = await tx
       .insert(people)
-      .values(
-        plan.people.map((p) => ({
-          workspaceId,
-          displayName: p.displayName.slice(0, 120),
-          role: p.role.slice(0, 80),
-          managerName: cap(p.managerName, 120),
-          calendarId: calendarIdByCode.get(p.calendarCode)!,
-          active: true,
-        })),
-      )
+      .values(batch)
       .returning({ id: people.id, displayName: people.displayName });
-    rows.forEach((r, i) => personIdByName.set(plan.people[i]!.displayName.slice(0, 120), r.id));
-
-    const memberships = plan.people.flatMap((p) =>
-      p.teams.flatMap((t) => {
-        const tid = teamId(t.name);
-        const pid = personIdByName.get(p.displayName.slice(0, 120));
-        return tid && pid ? [{ personId: pid, teamId: tid, weight: t.weight }] : [];
-      }),
-    );
-    if (memberships.length) await tx.insert(personTeams).values(memberships);
+    for (const r of rows) personIdByName.set(r.displayName, r.id);
   }
   const personId = (name: string | null) =>
     name ? (personIdByName.get(name.slice(0, 120)) ?? null) : null;
+
+  const memberships = plan.people.flatMap((p) =>
+    p.teams.flatMap((t) => {
+      const tid = teamId(t.name);
+      const pid = personId(p.displayName);
+      return tid && pid ? [{ personId: pid, teamId: tid, weight: t.weight }] : [];
+    }),
+  );
+  for (const batch of batches(memberships)) await tx.insert(personTeams).values(batch);
 
   const absenceRows = plan.absences.flatMap((a) => {
     const pid = personId(a.personName);
@@ -90,25 +97,18 @@ export async function replaceWorkspaceContents(
       ? [{ personId: pid, startDate: a.startDate, endDate: a.endDate, status: a.status, note: cap(a.note, 300) }]
       : [];
   });
-  // Batched: the real workbook yields ~1,000 absences.
-  for (let i = 0; i < absenceRows.length; i += 1000) {
-    await tx.insert(absences).values(absenceRows.slice(i, i + 1000));
-  }
+  for (const batch of batches(absenceRows)) await tx.insert(absences).values(batch);
 
-  if (plan.deploySlots.length) {
-    await tx.insert(deploySlots).values(
-      plan.deploySlots.map((s) => ({
-        workspaceId,
-        deployDate: s.deployDate,
-        status: s.status,
-        leadTeamId: teamId(s.leadTeamName),
-        leadPersonId: personId(s.leadPersonName),
-        comment: cap(s.comment, 400),
-      })),
-    );
-  }
+  const slotRows = plan.deploySlots.map((s) => ({
+    workspaceId,
+    deployDate: s.deployDate,
+    status: s.status,
+    leadTeamId: teamId(s.leadTeamName),
+    leadPersonId: personId(s.leadPersonName),
+    comment: cap(s.comment, 400),
+  }));
+  for (const batch of batches(slotRows)) await tx.insert(deploySlots).values(batch);
 
-  if (plan.planningItems.length) {
-    await tx.insert(planningItems).values(plan.planningItems.map((it) => ({ workspaceId, ...it })));
-  }
+  const itemRows = plan.planningItems.map((it) => ({ workspaceId, ...it }));
+  for (const batch of batches(itemRows)) await tx.insert(planningItems).values(batch);
 }

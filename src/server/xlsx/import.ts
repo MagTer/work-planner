@@ -445,7 +445,8 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
           throw new ImportError('too_many_teams', `More than ${IMPORT_LIMITS.maxTeams} teams`);
         }
       }
-      rawSlots.push({ date, status, team, person: str(getCell(dep, r, cPerson)), comment });
+      // Cut like Vacations names, so a long lead name still matches its person.
+      rawSlots.push({ date, status, team, person: str(getCell(dep, r, cPerson))?.slice(0, 120) ?? null, comment });
     }
     if (unknownStatuses.size) {
       // Emitted after the anonymizer exists: a status cell may hold anything, a name included.
