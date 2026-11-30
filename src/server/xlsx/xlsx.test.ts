@@ -657,3 +657,45 @@ describe('eighth review of PR #7', () => {
     expect(plan.people.map((p) => p.role)).toEqual(['Developer', expect.not.stringMatching(/Exempel/)]);
   });
 });
+
+describe('ninth review of PR #7: no quadratic builders', () => {
+  it('reads 150,000 rows of one holiday name in linear time', () => {
+    const rows = Array.from({ length: 150_000 }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}"><v>${45958 + (i % 3000)}</v></c>${inl(`B${i + 2}`, 'Same')}</row>`).join('');
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P One')}${inl('C6', 'Developer')}</row>`,
+      'Public Holidays': `<row r="1">${inl('A1', 'Date')}</row>${rows}`,
+    });
+    const parsed = readWorkbook(wb);
+    const t0 = performance.now();
+    const plan = importTeamPlanning(parsed, { anonymize: true });
+    expect(performance.now() - t0).toBeLessThan(3000);
+    expect(plan.calendars[0]!.entries).toEqual([
+      { startDate: '2025-10-28', endDate: '2034-01-13', name: 'Same', kind: 'public_holiday' },
+    ]);
+  }, 60_000);
+
+  it('exports 60 people x 16,000 absences and 100,000 holiday entries in linear time', () => {
+    const base = planToRecords(importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: false }));
+    for (let p = 0; p < 60; p++) {
+      const pid = `extra${p}`;
+      base.people.push({ ...base.people[1]!, id: pid, displayName: `Extra ${p}` });
+      for (let i = 0; i < 16_000; i++) {
+        const d = new Date(Date.UTC(2025, 9, 1) + i * 86_400_000).toISOString().slice(0, 10);
+        base.absences.push({ id: `a${p}-${i}`, personId: pid, startDate: d, endDate: d, status: i % 2 ? 'confirmed' : 'preliminary', note: null });
+      }
+    }
+    const cal = base.calendars[0]!;
+    for (let i = 0; i < 100_000; i++) {
+      cal.entries.push({ id: `h${i}`, calendarId: cal.id, startDate: '2027-01-01', endDate: '2027-01-01', name: `H${i}`, kind: 'public_holiday' });
+    }
+    const t0 = performance.now();
+    let outcome = 'built';
+    try {
+      buildWorkbookXlsx(base);
+    } catch (e) {
+      outcome = e instanceof ExportTooLargeError ? 'too_large' : String(e);
+    }
+    expect(['built', 'too_large']).toContain(outcome);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  }, 120_000);
+});

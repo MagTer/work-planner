@@ -1633,11 +1633,15 @@ export function registerApiRoutes(
   }
 
   app.get('/api/export.json', async (request, reply) => {
-    if (!enforceExportRateLimit(request, reply)) return;
-    const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
-    const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
-    reply.header('Content-Disposition', 'attachment; filename="work-planner.json"');
-    return buildJsonExport(records, workspace.name);
+    try {
+      if (!enforceExportRateLimit(request, reply)) return;
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+      reply.header('Content-Disposition', 'attachment; filename="work-planner.json"');
+      return buildJsonExport(records, workspace.name);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
   });
 
   app.get('/api/export.xlsx', async (request, reply) => {

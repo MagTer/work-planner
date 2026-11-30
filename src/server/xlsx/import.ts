@@ -721,7 +721,11 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
         warn(ctx, { code: 'unparseable_date', sheet: SHEETS.holidays, row: r });
         continue;
       }
-      byName.set(name, [...(byName.get(name) ?? []), d]);
+      // push, not [...list, d]: copying per row was quadratic (ninth PR #7 review, 58 s measured
+      // for 150,000 rows of one name).
+      let list = byName.get(name);
+      if (!list) byName.set(name, (list = []));
+      list.push(d);
     }
     for (const [name, dates] of byName) {
       const kind: HolidayKind = /break|lov\b/i.test(name) ? 'school_break' : 'public_holiday';

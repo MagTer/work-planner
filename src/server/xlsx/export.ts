@@ -204,11 +204,23 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
     }
   };
 
+  // Public Holidays: the operations calendar, one row per day. Built before Vacations so its
+  // "Break/holiday" row reads a day map instead of scanning every entry for every day, which
+  // was entries × days (ninth PR #7 review). The rows are budgeted, so the map is too.
+  const opsCal = ws.calendars.find((c) => c.code === OPERATIONS_CALENDAR.code);
+  const holidays: Cell[][] = [['Date', 'Holiday']];
+  const holidayByDay = new Map<string, string>();
+  for (const e of [...(opsCal?.entries ?? [])].sort((a, b) => a.startDate.localeCompare(b.startDate))) {
+    for (const d of clippedDays(e.startDate, e.endDate)) {
+      budget(2);
+      holidays.push([{ date: d }, e.name]);
+      if (!holidayByDay.has(d)) holidayByDay.set(d, e.name);
+    }
+  }
+  const holidayOn = (d: string) => holidayByDay.get(d) ?? null;
+
   // Vacations
   const days = winStart && latest ? clippedDays(winStart, latest) : [];
-  const opsCal = ws.calendars.find((c) => c.code === OPERATIONS_CALENDAR.code);
-  const holidayOn = (d: string) =>
-    opsCal?.entries.find((e) => e.startDate <= d && d <= e.endDate)?.name ?? null;
 
   const vac: Cell[][] = [
     ['Week', null, null, null, ...days.map((d) => (dayOfWeek(d) === 1 ? Number(isoWeekLabel(d).slice(6)) : null))],
@@ -220,7 +232,10 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
   const dayIndex = new Map(days.map((d, i) => [d, i]));
   const absencesByPerson = new Map<string, typeof ws.absences>();
   for (const a of ws.absences) {
-    absencesByPerson.set(a.personId, [...(absencesByPerson.get(a.personId) ?? []), a]);
+    // push, not [...list, a]: copying the list per absence was quadratic (ninth PR #7 review).
+    let list = absencesByPerson.get(a.personId);
+    if (!list) absencesByPerson.set(a.personId, (list = []));
+    list.push(a);
   }
   for (const p of ws.people) {
     const teams = [...p.teams]
@@ -273,15 +288,6 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
     for (const d of clippedDays(it.startDate, it.endDate)) {
       budget(3);
       events.push([{ date: d }, it.title, marks.join('; ') || null]);
-    }
-  }
-
-  // Public Holidays: the operations calendar, one row per day.
-  const holidays: Cell[][] = [['Date', 'Holiday']];
-  for (const e of [...(opsCal?.entries ?? [])].sort((a, b) => a.startDate.localeCompare(b.startDate))) {
-    for (const d of clippedDays(e.startDate, e.endDate)) {
-      budget(2);
-      holidays.push([{ date: d }, e.name]);
     }
   }
 
