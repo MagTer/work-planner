@@ -1014,4 +1014,63 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       ),
     ).toBe(true);
   });
+  it('rotation apply reads slots under lock, so a concurrent slot edit is not judged from stale data', async () => {
+    await resetCanonicalWorkspace(dbHandle.db);
+    const snap = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const anchor = snap.deploySlots.find((s) => s.deployDate === '2026-12-01')!;
+    const rotation = { anchorSlotId: anchor.id, teamId: anchor.leadTeamId! };
+
+    // First apply re-states the current rotation; it forks a sandbox to edit.
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots/rotation/apply',
+      payload: rotation,
+    });
+    expect(first.statusCode).toBe(200);
+    const cookie = extractCookieHeader(first.headers['set-cookie'], 'wp_sandbox')!;
+    const sandbox = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const target = sandbox.deploySlots.find((s) => s.deployDate === '2027-01-12')!;
+    const plannedTeamId = target.leadTeamId!;
+    const otherTeamId = sandbox.teams.find(
+      (t) => t.participatesInDeployRotation && t.id !== plannedTeamId,
+    )!.id;
+
+    // A concurrent edit moves the target slot to another team and holds its row lock.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((r) => {
+      locked = r;
+    });
+    const concurrentEdit = dbHandle.sql.begin(async (tx) => {
+      await tx`UPDATE deploy_slots SET lead_team_id = ${otherTeamId} WHERE id = ${target.id}`;
+      locked();
+      await gate;
+    });
+    await lockTaken;
+
+    const sandboxAnchor = sandbox.deploySlots.find((s) => s.deployDate === '2026-12-01')!;
+    const applying = app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots/rotation/apply',
+      headers: { cookie },
+      payload: { anchorSlotId: sandboxAnchor.id, teamId: sandboxAnchor.leadTeamId! },
+    });
+    // Give apply time to read; then let the concurrent edit commit.
+    await new Promise((r) => setTimeout(r, 300));
+    release();
+    await concurrentEdit;
+    const second = await applying;
+    expect(second.statusCode).toBe(200);
+
+    const after = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    // Apply must have seen the edit and put the slot back on the rotation's team.
+    expect(after.deploySlots.find((s) => s.id === target.id)!.leadTeamId).toBe(plannedTeamId);
+  });
 });

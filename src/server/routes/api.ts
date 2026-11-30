@@ -1386,8 +1386,11 @@ export function registerApiRoutes(
   // Every judgement below is made by src/shared/engine; these handlers only load records,
   // bound the request and hand the result back.
 
-  async function loadEngineIndex(workspace: WorkspaceRecord): Promise<CapacityIndex> {
-    const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+  async function loadEngineIndex(
+    workspace: WorkspaceRecord,
+    conn: AppDatabase = db,
+  ): Promise<CapacityIndex> {
+    const { session: _session, ...records } = await loadWorkspaceSnapshot(conn, workspace, false);
     return new CapacityIndex(records, DEFAULT_ENGINE_OPTIONS);
   }
 
@@ -1467,30 +1470,39 @@ export function registerApiRoutes(
     try {
       const body = rotationRequestSchema.parse(request.body);
       return await withWriteContext(request, reply, async (ctx) => {
-        const index = await loadEngineIndex(ctx.workspace);
-        const assignments = planRotation({
-          slots: index.workspace.deploySlots,
-          teams: index.workspace.teams,
-          ...body,
-          anchorSlotId: remapId(ctx, body.anchorSlotId),
-          teamId: remapId(ctx, body.teamId),
-        });
-        const slotsById = new Map(index.workspace.deploySlots.map((s) => [s.id, s]));
-
-        // A lead who is not a member of the slot's new team is cleared rather than kept: the
-        // lead-team change is the point of the request, and the ranker proposes a new lead
-        // (inferred, not decided: I9 in §6 of docs/planning/WORK-PLANNER-DESIGN.md).
-        const changes = assignments
-          .filter((a) => a.changed)
-          .map((a) => {
-            const leadPersonId = slotsById.get(a.slotId)?.leadPersonId ?? null;
-            const lead = leadPersonId ? index.peopleById.get(leadPersonId) : undefined;
-            const keepLead = lead?.teams.some((t) => t.teamId === a.teamId) ?? false;
-            return { ...a, leadPersonId: keepLead ? leadPersonId : null };
+        // Read, plan and write in one transaction, with the workspace's slots locked first:
+        // planned from an earlier read, a slot edited concurrently would be judged "unchanged"
+        // from stale data and skipped, or its lead kept or cleared on the wrong basis.
+        // Measured: the integration test with a held row lock failed before this (2026-11-30).
+        const changes = await db.transaction(async (tx) => {
+          await tx
+            .select({ id: deploySlots.id })
+            .from(deploySlots)
+            .where(eq(deploySlots.workspaceId, ctx.workspace.id))
+            .for('update');
+          const index = await loadEngineIndex(ctx.workspace, tx);
+          const assignments = planRotation({
+            slots: index.workspace.deploySlots,
+            teams: index.workspace.teams,
+            ...body,
+            anchorSlotId: remapId(ctx, body.anchorSlotId),
+            teamId: remapId(ctx, body.teamId),
           });
+          const slotsById = new Map(index.workspace.deploySlots.map((s) => [s.id, s]));
 
-        await db.transaction(async (tx) => {
-          for (const c of changes) {
+          // A lead who is not a member of the slot's new team is cleared rather than kept: the
+          // lead-team change is the point of the request, and the ranker proposes a new lead
+          // (inferred, not decided: I9 in §6 of docs/planning/WORK-PLANNER-DESIGN.md).
+          const planned = assignments
+            .filter((a) => a.changed)
+            .map((a) => {
+              const leadPersonId = slotsById.get(a.slotId)?.leadPersonId ?? null;
+              const lead = leadPersonId ? index.peopleById.get(leadPersonId) : undefined;
+              const keepLead = lead?.teams.some((t) => t.teamId === a.teamId) ?? false;
+              return { ...a, leadPersonId: keepLead ? leadPersonId : null };
+            });
+
+          for (const c of planned) {
             await tx
               .update(deploySlots)
               .set({ leadTeamId: c.teamId, leadPersonId: c.leadPersonId })
@@ -1498,6 +1510,7 @@ export function registerApiRoutes(
                 and(eq(deploySlots.id, c.slotId), eq(deploySlots.workspaceId, ctx.workspace.id)),
               );
           }
+          return planned;
         });
 
         return { status: 200, body: { updated: changes.length, changes } };
