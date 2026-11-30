@@ -1,0 +1,544 @@
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { WorkspaceSnapshot } from '../shared/index.js';
+import { buildApp } from './app.js';
+import { createDatabase, type DatabaseHandle } from './db/client.js';
+import { runMigrations } from './db/migrate.js';
+import { workspaces } from './db/schema.js';
+import { ensureCanonicalWorkspace, resetCanonicalWorkspace } from './db/seed.js';
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const REQUIRE_DB_TESTS = process.env.REQUIRE_DB_TESTS === '1';
+
+if (REQUIRE_DB_TESTS && !DATABASE_URL) {
+  throw new Error('REQUIRE_DB_TESTS=1 but DATABASE_URL is not set');
+}
+
+function extractCookieHeader(
+  setCookies: string | string[] | undefined,
+  name: string,
+): string | undefined {
+  const list = Array.isArray(setCookies)
+    ? setCookies
+    : setCookies
+      ? [setCookies]
+      : [];
+  const match = list.find((c) => c.startsWith(`${name}=`));
+  return match ? match.split(';')[0] : undefined;
+}
+
+describe.skipIf(!DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', () => {
+  let dbHandle: DatabaseHandle;
+  let app: FastifyInstance;
+  const ADMIN_PASS = 'test-admin-passcode-42';
+
+  beforeAll(async () => {
+    dbHandle = createDatabase(DATABASE_URL!);
+    // Clean slate for deterministic test run
+    await dbHandle.sql`DROP SCHEMA IF EXISTS public CASCADE`;
+    await dbHandle.sql`CREATE SCHEMA public`;
+
+    const firstApplied = await runMigrations(dbHandle.sql);
+    expect(firstApplied).toContain('0000_initial.sql');
+
+    // Second & concurrent migration runs must be no-ops (advisory lock + idempotency)
+    const [secondA, secondB] = await Promise.all([
+      runMigrations(dbHandle.sql),
+      runMigrations(dbHandle.sql),
+    ]);
+    expect(secondA).toEqual([]);
+    expect(secondB).toEqual([]);
+
+    const canonicalId = await ensureCanonicalWorkspace(dbHandle.db);
+    const sameCanonicalId = await ensureCanonicalWorkspace(dbHandle.db);
+    expect(sameCanonicalId).toBe(canonicalId);
+
+    app = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 3,
+      rateLimits: {
+        loginMaxPerWindow: 5,
+        writeMaxPerWindow: 200,
+      },
+    });
+  });
+
+  afterAll(async () => {
+    if (app) await app.close();
+    if (dbHandle) await dbHandle.close();
+  });
+
+  it('reports 200 healthy on /health against live Postgres', async () => {
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: 'ok', db: 'ok' });
+  });
+
+  it('serves the rich 54-person synthetic canonical workspace with zero login wall', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/workspace' });
+    expect(res.statusCode).toBe(200);
+    const snap = res.json<WorkspaceSnapshot>();
+
+    expect(snap.session.mode).toBe('canonical');
+    expect(snap.session.isAdmin).toBe(false);
+    expect(snap.teams).toHaveLength(12);
+    expect(snap.teams.filter((t) => t.participatesInDeployRotation)).toHaveLength(5);
+    expect(snap.people).toHaveLength(54);
+    expect(snap.calendars.map((c) => c.code)).toEqual(['DE', 'DK', 'IN', 'NO', 'SE']);
+    expect(snap.roleCapacityRules).toHaveLength(3);
+    expect(snap.deploySlots.length).toBeGreaterThanOrEqual(70);
+    expect(snap.planningItems.length).toBeGreaterThanOrEqual(30);
+
+    // Split-team memberships (0.5 / 0.5) and cross-team managers (0 teams) exist
+    const splitPeople = snap.people.filter((p) => p.teams.length === 2);
+    expect(splitPeople.length).toBeGreaterThanOrEqual(3);
+    expect(splitPeople.every((p) => p.teams.every((t) => t.weight === 0.5))).toBe(true);
+
+    const crossTeam = snap.people.filter((p) => p.teams.length === 0);
+    expect(crossTeam.length).toBeGreaterThanOrEqual(6);
+
+    // All 5 absence statuses are seeded
+    const statuses = new Set(snap.absences.map((a) => a.status));
+    expect(statuses).toEqual(
+      new Set(['confirmed', 'preliminary', 'half_day', 'parental_leave', 'other_leave']),
+    );
+  });
+
+  it('transparently forks an ephemeral sandbox on first visitor write without mutating canonical', async () => {
+    const canonicalSnap = (
+      await app.inject({ method: 'GET', url: '/api/workspace' })
+    ).json<WorkspaceSnapshot>();
+    const targetSlot = canonicalSnap.deploySlots[0]!;
+    const originalComment = targetSlot.comment;
+
+    // Visitor immediately patches a canonical deploy slot with no prior sandbox cookie
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/deploy-slots/${targetSlot.id}`,
+      payload: { comment: 'Visitor sandbox edit' },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.headers['x-sandbox-forked']).toBe('true');
+
+    const sandboxCookie = extractCookieHeader(
+      patchRes.headers['set-cookie'],
+      'wp_sandbox',
+    );
+    expect(sandboxCookie).toMatch(/^wp_sandbox=sbx_[0-9a-f]{24}$/);
+    expect(patchRes.json().comment).toBe('Visitor sandbox edit');
+
+    // Canonical remains completely unchanged for another visitor (no cookie)
+    const freshSlots = (
+      await app.inject({ method: 'GET', url: '/api/deploy-slots' })
+    ).json<Array<{ id: string; comment: string | null }>>();
+    const canonicalSlotAfter = freshSlots.find((s) => s.id === targetSlot.id);
+    expect(canonicalSlotAfter?.comment).toBe(originalComment);
+
+    // Visitor's own session reads their sandbox and reuses it on next write
+    const sessRes = await app.inject({
+      method: 'GET',
+      url: '/api/session',
+      headers: { cookie: sandboxCookie! },
+    });
+    expect(sessRes.json().mode).toBe('sandbox');
+
+    const newTeamRes = await app.inject({
+      method: 'POST',
+      url: '/api/teams',
+      headers: { cookie: sandboxCookie! },
+      payload: { name: 'Sandbox Squad', shortCode: 'SBX', color: '#10b981' },
+    });
+    expect(newTeamRes.statusCode).toBe(201);
+    expect(newTeamRes.headers['x-sandbox-forked']).toBeUndefined();
+
+    // Resetting sandbox deletes it and returns to canonical
+    const resetRes = await app.inject({
+      method: 'POST',
+      url: '/api/sandbox/reset',
+      headers: { cookie: sandboxCookie! },
+    });
+    expect(resetRes.statusCode).toBe(200);
+    expect(resetRes.json().mode).toBe('canonical');
+
+    // Old sandbox cookie now falls back to canonical
+    const afterResetSess = await app.inject({
+      method: 'GET',
+      url: '/api/session',
+      headers: { cookie: sandboxCookie! },
+    });
+    expect(afterResetSess.json().mode).toBe('canonical');
+  });
+
+  it('enforces maxActive LRU cap and expires stale sandboxes', async () => {
+    const cookies: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/teams',
+        payload: { name: `Ephemeral ${i}`, shortCode: `EP${i}`, color: '#6366f1' },
+      });
+      expect(res.statusCode).toBe(201);
+      const cookie = extractCookieHeader(res.headers['set-cookie'], 'wp_sandbox');
+      expect(cookie).toBeTruthy();
+      cookies.push(cookie!);
+    }
+
+    // maxActive is 3 in this test app, so at most 3 non-canonical workspaces remain
+    const nonCanonical = await dbHandle.db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.isCanonical, false));
+    expect(nonCanonical).toHaveLength(3);
+
+    // The oldest sandbox (cookies[0]) was evicted -> falls back to canonical
+    const oldestSess = await app.inject({
+      method: 'GET',
+      url: '/api/session',
+      headers: { cookie: cookies[0]! },
+    });
+    expect(oldestSess.json().mode).toBe('canonical');
+
+    // Force-expire the latest sandbox and confirm fallback to canonical
+    const newestSlug = cookies[3]!.replace('wp_sandbox=', '');
+    await dbHandle.db
+      .update(workspaces)
+      .set({ expiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(workspaces.slug, newestSlug));
+
+    const expiredSess = await app.inject({
+      method: 'GET',
+      url: '/api/session',
+      headers: { cookie: cookies[3]! },
+    });
+    expect(expiredSess.json().mode).toBe('canonical');
+  });
+
+  it('supports CRUD across teams, people, calendars, absences, role rules, deploy slots, and planning items with workspace isolation', async () => {
+    // Create a dedicated sandbox via a team creation
+    const teamRes = await app.inject({
+      method: 'POST',
+      url: '/api/teams',
+      payload: {
+        name: 'Reliability',
+        shortCode: 'REL',
+        color: '#0ea5e9',
+        participatesInDeployRotation: true,
+        rotationOrder: 6,
+        minDevsOnDeploy: 2,
+      },
+    });
+    expect(teamRes.statusCode).toBe(201);
+    const cookie = extractCookieHeader(teamRes.headers['set-cookie'], 'wp_sandbox')!;
+    const createdTeam = teamRes.json<{ id: string; name: string }>();
+
+    // Duplicate team name -> 409
+    const dupTeam = await app.inject({
+      method: 'POST',
+      url: '/api/teams',
+      headers: { cookie },
+      payload: { name: 'Reliability', shortCode: 'REL2', color: '#0ea5e9' },
+    });
+    expect(dupTeam.statusCode).toBe(409);
+
+    // Patch team
+    const patchTeam = await app.inject({
+      method: 'PATCH',
+      url: `/api/teams/${createdTeam.id}`,
+      headers: { cookie },
+      payload: { minDevsOnDeploy: 3 },
+    });
+    expect(patchTeam.statusCode).toBe(200);
+    expect(patchTeam.json().minDevsOnDeploy).toBe(3);
+
+    // Calendar + entry CRUD
+    const calRes = await app.inject({
+      method: 'POST',
+      url: '/api/calendars',
+      headers: { cookie },
+      payload: { code: 'fi', name: 'Finland (FI)' },
+    });
+    expect(calRes.statusCode).toBe(201);
+    const cal = calRes.json<{ id: string; code: string }>();
+    expect(cal.code).toBe('FI');
+
+    const entryRes = await app.inject({
+      method: 'POST',
+      url: `/api/calendars/${cal.id}/entries`,
+      headers: { cookie },
+      payload: {
+        startDate: '2026-12-06',
+        endDate: '2026-12-06',
+        name: 'Independence Day',
+        kind: 'public_holiday',
+      },
+    });
+    expect(entryRes.statusCode).toBe(201);
+    const entry = entryRes.json<{ id: string }>();
+
+    // Patch holiday entry with inverted date -> 400
+    const badEntryPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/holiday-entries/${entry.id}`,
+      headers: { cookie },
+      payload: { endDate: '2026-12-05' },
+    });
+    expect(badEntryPatch.statusCode).toBe(400);
+
+    // Person CRUD with split-team membership
+    const snap = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const platformTeam = snap.teams.find((t) => t.name === 'Platform')!;
+
+    // Cross-workspace IDOR check: canonical calendar ID must be rejected inside sandbox
+    const canonicalSnap = (
+      await app.inject({ method: 'GET', url: '/api/workspace' })
+    ).json<WorkspaceSnapshot>();
+    const idorPerson = await app.inject({
+      method: 'POST',
+      url: '/api/people',
+      headers: { cookie },
+      payload: {
+        displayName: 'Cross Tenant',
+        role: 'Developer',
+        calendarId: canonicalSnap.calendars[0]!.id,
+        teams: [],
+      },
+    });
+    expect(idorPerson.statusCode).toBe(400);
+
+    // Duplicate teamIds rejected -> 400
+    const dupTeamPerson = await app.inject({
+      method: 'POST',
+      url: '/api/people',
+      headers: { cookie },
+      payload: {
+        displayName: 'Dup Team Person',
+        role: 'Developer',
+        calendarId: cal.id,
+        teams: [
+          { teamId: createdTeam.id, weight: 0.5 },
+          { teamId: createdTeam.id, weight: 0.5 },
+        ],
+      },
+    });
+    expect(dupTeamPerson.statusCode).toBe(400);
+
+    const personRes = await app.inject({
+      method: 'POST',
+      url: '/api/people',
+      headers: { cookie },
+      payload: {
+        displayName: 'Aino Korhonen',
+        role: 'Developer',
+        managerName: 'Astrid Lindholm',
+        calendarId: cal.id,
+        teams: [
+          { teamId: createdTeam.id, weight: 0.5 },
+          { teamId: platformTeam.id, weight: 0.5 },
+        ],
+      },
+    });
+    expect(personRes.statusCode).toBe(201);
+    const person = personRes.json<{ id: string; teams: Array<{ teamId: string; weight: number }> }>();
+    expect(person.teams).toHaveLength(2);
+
+    // Absence CRUD + range filtering
+    const absRes = await app.inject({
+      method: 'POST',
+      url: '/api/absences',
+      headers: { cookie },
+      payload: {
+        personId: person.id,
+        startDate: '2026-12-07',
+        endDate: '2026-12-09',
+        status: 'preliminary',
+        note: 'Tentative leave',
+      },
+    });
+    expect(absRes.statusCode).toBe(201);
+    const abs = absRes.json<{ id: string }>();
+
+    const absFilter = await app.inject({
+      method: 'GET',
+      url: `/api/absences?personId=${person.id}&from=2026-12-01&to=2026-12-31`,
+      headers: { cookie },
+    });
+    expect(absFilter.statusCode).toBe(200);
+    expect(absFilter.json()).toHaveLength(1);
+
+    const absPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/absences/${abs.id}`,
+      headers: { cookie },
+      payload: { status: 'confirmed' },
+    });
+    expect(absPatch.statusCode).toBe(200);
+    expect(absPatch.json().status).toBe('confirmed');
+
+    // Role capacity rule upsert
+    const ruleRes = await app.inject({
+      method: 'PUT',
+      url: '/api/role-rules',
+      headers: { cookie },
+      payload: {
+        role: 'UX',
+        minAvailableWeekdays: 1,
+        minAvailableDeployDays: 1,
+      },
+    });
+    expect(ruleRes.statusCode).toBe(200);
+    const rule = ruleRes.json<{ id: string; minAvailableWeekdays: number }>();
+    expect(rule.minAvailableWeekdays).toBe(1);
+
+    // Deploy slot create + duplicate conflict
+    const slotRes = await app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots',
+      headers: { cookie },
+      payload: {
+        deployDate: '2027-07-06',
+        status: 'deploy',
+        leadTeamId: createdTeam.id,
+        leadPersonId: person.id,
+        comment: 'Extra summer deploy',
+      },
+    });
+    expect(slotRes.statusCode).toBe(201);
+    const slot = slotRes.json<{ id: string }>();
+
+    const dupSlot = await app.inject({
+      method: 'POST',
+      url: '/api/deploy-slots',
+      headers: { cookie },
+      payload: { deployDate: '2027-07-06', status: 'freeze' },
+    });
+    expect(dupSlot.statusCode).toBe(409);
+
+    // Planning item CRUD + stream filtering
+    const itemRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items',
+      headers: { cookie },
+      payload: {
+        stream: 'hr',
+        processArea: 'HR',
+        title: 'Annual Pulse Follow-up',
+        startDate: '2027-01-11',
+        endDate: '2027-01-22',
+        reminderDate: '2027-01-04',
+        deadlineDate: '2027-01-22',
+        ownerRole: 'Manager',
+      },
+    });
+    expect(itemRes.statusCode).toBe(201);
+    const item = itemRes.json<{ id: string }>();
+
+    const itemFilter = await app.inject({
+      method: 'GET',
+      url: '/api/planning-items?stream=hr&from=2027-01-01&to=2027-01-31',
+      headers: { cookie },
+    });
+    expect(itemFilter.statusCode).toBe(200);
+    expect(itemFilter.json().some((i: { id: string }) => i.id === item.id)).toBe(true);
+
+    // Cleanup deletions
+    expect((await app.inject({ method: 'DELETE', url: `/api/planning-items/${item.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/deploy-slots/${slot.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/role-rules/${rule.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/absences/${abs.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/people/${person.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/holiday-entries/${entry.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/calendars/${cal.id}`, headers: { cookie } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'DELETE', url: `/api/teams/${createdTeam.id}`, headers: { cookie } })).statusCode).toBe(204);
+  });
+
+  it('enforces admin passcode auth, canonical edits, canonical reset, and login rate limiting', async () => {
+    // Non-admin cannot reset canonical
+    const forbidden = await app.inject({ method: 'POST', url: '/api/admin/reset-canonical' });
+    expect(forbidden.statusCode).toBe(403);
+
+    // Bad password -> 401
+    const badLogin = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      payload: { password: 'wrong-password' },
+    });
+    expect(badLogin.statusCode).toBe(401);
+
+    // Correct password -> 200 + wp_admin cookie
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      payload: { password: ADMIN_PASS },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    expect(loginRes.json().isAdmin).toBe(true);
+    const adminCookie = extractCookieHeader(loginRes.headers['set-cookie'], 'wp_admin')!;
+    expect(adminCookie).toBeTruthy();
+
+    // Admin edits canonical directly (no sandbox fork)
+    const addTeam = await app.inject({
+      method: 'POST',
+      url: '/api/teams',
+      headers: { cookie: adminCookie },
+      payload: { name: 'Admin Canonical Team', shortCode: 'ACT', color: '#f59e0b' },
+    });
+    expect(addTeam.statusCode).toBe(201);
+    expect(addTeam.headers['x-sandbox-forked']).toBeUndefined();
+
+    // Anonymous visitor sees the admin edit immediately
+    const visitorTeams = (
+      await app.inject({ method: 'GET', url: '/api/teams' })
+    ).json<Array<{ name: string }>>();
+    expect(visitorTeams.some((t) => t.name === 'Admin Canonical Team')).toBe(true);
+
+    // Admin resets canonical back to clean 12 teams / 54 people
+    const resetRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/reset-canonical',
+      headers: { cookie: adminCookie },
+    });
+    expect(resetRes.statusCode).toBe(200);
+
+    const teamsAfterReset = (
+      await app.inject({ method: 'GET', url: '/api/teams' })
+    ).json<Array<{ name: string }>>();
+    expect(teamsAfterReset).toHaveLength(12);
+    expect(teamsAfterReset.some((t) => t.name === 'Admin Canonical Team')).toBe(false);
+
+    // Logout clears admin cookie
+    const logoutRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/logout',
+      headers: { cookie: adminCookie },
+    });
+    expect(logoutRes.statusCode).toBe(200);
+    expect(logoutRes.json().isAdmin).toBe(false);
+
+    // Verify resetCanonicalWorkspace helper directly as well
+    const newCanonicalId = await resetCanonicalWorkspace(dbHandle.db);
+    expect(newCanonicalId).toBeTruthy();
+
+    // Login rate limiting triggers 429 after maxPerWindow (5 total in this test)
+    for (let i = 0; i < 4; i++) {
+      await app.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: 'bad' },
+      });
+    }
+    const throttled = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      payload: { password: ADMIN_PASS },
+    });
+    expect(throttled.statusCode).toBe(429);
+  });
+});

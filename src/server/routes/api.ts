@@ -1,0 +1,1393 @@
+import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z, ZodError } from 'zod';
+import {
+  createAbsenceSchema,
+  createDeploySlotSchema,
+  createHolidayCalendarSchema,
+  createHolidayEntrySchema,
+  createPersonSchema,
+  createPlanningItemSchema,
+  createTeamSchema,
+  isoDateSchema,
+  planningStreamSchema,
+  processAreaSchema,
+  updateAbsenceSchema,
+  updateDeploySlotSchema,
+  updateHolidayEntrySchema,
+  updatePersonSchema,
+  updatePlanningItemSchema,
+  updateTeamSchema,
+  upsertRoleCapacityRuleSchema,
+  uuidSchema,
+} from '../../shared/index.js';
+import {
+  ADMIN_COOKIE_NAME,
+  createAdminSessionToken,
+  SANDBOX_COOKIE_NAME,
+  shouldUseSecureCookie,
+  SlidingWindowRateLimiter,
+  verifyAdminPassword,
+  verifyAdminSessionToken,
+} from '../auth.js';
+import type { AppDatabase } from '../db/client.js';
+import {
+  absences,
+  deploySlots,
+  holidayCalendars,
+  holidayEntries,
+  people,
+  personTeams,
+  planningItems,
+  roleCapacityRules,
+  teams,
+} from '../db/schema.js';
+import { resetCanonicalWorkspace } from '../db/seed.js';
+import {
+  buildSessionInfo,
+  deleteSandboxBySlug,
+  findActiveSandbox,
+  forkCanonicalWorkspace,
+  getCanonicalWorkspace,
+  loadWorkspaceSnapshot,
+  resolveReadWorkspace,
+  type WorkspaceRecord,
+} from '../sandbox.js';
+
+export interface ApiPluginOptions {
+  db: AppDatabase;
+  nodeEnv: string;
+  adminPassword?: string;
+  sessionSecret?: string;
+  sandboxTtlMs: number;
+  sandboxMaxActive: number;
+  rateLimits?: {
+    loginMaxPerWindow?: number;
+    writeMaxPerWindow?: number;
+  };
+}
+
+interface WriteContext {
+  workspace: WorkspaceRecord;
+  idMap: Map<string, string> | null;
+  forked: boolean;
+  isAdmin: boolean;
+}
+
+const idParamSchema = z.object({ id: uuidSchema });
+const loginBodySchema = z.object({ password: z.string().min(1).max(256) });
+
+const dateRangeQuerySchema = z.object({
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+  personId: uuidSchema.optional(),
+});
+
+const planningQuerySchema = z.object({
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+  stream: planningStreamSchema.optional(),
+  processArea: processAreaSchema.optional(),
+});
+
+function remapId(ctx: WriteContext, id: string): string {
+  return ctx.idMap?.get(id) ?? id;
+}
+
+function remapNullableId(
+  ctx: WriteContext,
+  id: string | null | undefined,
+): string | null | undefined {
+  if (id === null || id === undefined) return id;
+  return remapId(ctx, id);
+}
+
+function hasDuplicateTeamIds(items: Array<{ teamId: string }>): boolean {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.teamId)) return true;
+    seen.add(item.teamId);
+  }
+  return false;
+}
+
+function getPgErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const direct = (err as { code?: unknown }).code;
+  if (typeof direct === 'string') return direct;
+  const cause = (err as { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const causeCode = (cause as { code?: unknown }).code;
+    if (typeof causeCode === 'string') return causeCode;
+  }
+  return undefined;
+}
+
+function handleApiError(err: unknown, reply: FastifyReply) {
+  if (err instanceof ZodError) {
+    return reply.code(400).send({
+      error: 'Validation failed',
+      issues: err.issues.map((i) => ({
+        path: i.path.join('.'),
+        message: i.message,
+      })),
+    });
+  }
+  const pgCode = getPgErrorCode(err);
+  if (pgCode === '23505') {
+    return reply.code(409).send({ error: 'Resource already exists' });
+  }
+  if (pgCode === '23503') {
+    return reply
+      .code(409)
+      .send({ error: 'Referenced resource cannot be removed or does not exist' });
+  }
+  if (pgCode === '23514') {
+    return reply.code(400).send({ error: 'Constraint check failed' });
+  }
+  throw err;
+}
+
+export function registerApiRoutes(
+  app: FastifyInstance,
+  options: ApiPluginOptions,
+): void {
+  const { db } = options;
+
+  const loginLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.loginMaxPerWindow ?? 10,
+    windowMs: 5 * 60 * 1000,
+  });
+  const writeLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.writeMaxPerWindow ?? 120,
+    windowMs: 60 * 1000,
+  });
+
+  function isAdminRequest(request: FastifyRequest): boolean {
+    const token = request.cookies[ADMIN_COOKIE_NAME];
+    return verifyAdminSessionToken(
+      token,
+      options.adminPassword,
+      options.sessionSecret,
+    );
+  }
+
+  function clientIpKey(request: FastifyRequest): string {
+    return request.ip || 'unknown';
+  }
+
+  function enforceWriteRateLimit(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): boolean {
+    const res = writeLimiter.check(clientIpKey(request));
+    if (!res.allowed) {
+      reply.header('Retry-After', String(res.retryAfterSec));
+      reply.code(429).send({ error: 'Too many write requests' });
+      return false;
+    }
+    return true;
+  }
+
+  async function resolveWriteContext(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<WriteContext | null> {
+    if (!enforceWriteRateLimit(request, reply)) return null;
+
+    const isAdmin = isAdminRequest(request);
+    const sandboxSlug = request.cookies[SANDBOX_COOKIE_NAME];
+
+    // If caller currently has a valid active sandbox cookie, write to that sandbox.
+    const existingSandbox = await findActiveSandbox(db, sandboxSlug);
+    if (existingSandbox) {
+      return {
+        workspace: existingSandbox,
+        idMap: null,
+        forked: false,
+        isAdmin,
+      };
+    }
+
+    // Admin without an active sandbox edits the canonical workspace directly.
+    if (isAdmin) {
+      const canonical = await getCanonicalWorkspace(db);
+      return {
+        workspace: canonical,
+        idMap: null,
+        forked: false,
+        isAdmin: true,
+      };
+    }
+
+    // Regular visitor on first write: transparently fork canonical into an ephemeral sandbox.
+    const forked = await forkCanonicalWorkspace(db, {
+      ttlMs: options.sandboxTtlMs,
+      maxActive: options.sandboxMaxActive,
+    });
+
+    reply.setCookie(SANDBOX_COOKIE_NAME, forked.workspace.slug, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: shouldUseSecureCookie(request, options.nodeEnv),
+      path: '/',
+      maxAge: Math.floor(options.sandboxTtlMs / 1000),
+    });
+    reply.header('X-Sandbox-Forked', 'true');
+
+    return {
+      workspace: forked.workspace,
+      idMap: forked.idMap,
+      forked: true,
+      isAdmin: false,
+    };
+  }
+
+  // --- Session, Admin & Sandbox lifecycle ---
+
+  app.get('/api/session', async (request) => {
+    const isAdmin = isAdminRequest(request);
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    return buildSessionInfo(workspace, isAdmin);
+  });
+
+  app.post('/api/admin/login', async (request, reply) => {
+    const limit = loginLimiter.check(clientIpKey(request));
+    if (!limit.allowed) {
+      reply.header('Retry-After', String(limit.retryAfterSec));
+      return reply.code(429).send({ error: 'Too many login attempts' });
+    }
+
+    if (!options.adminPassword) {
+      return reply.code(503).send({ error: 'Admin authentication not configured' });
+    }
+
+    try {
+      const { password } = loginBodySchema.parse(request.body);
+      if (!verifyAdminPassword(password, options.adminPassword)) {
+        return reply.code(401).send({ error: 'Invalid credentials' });
+      }
+
+      const token = createAdminSessionToken(
+        options.adminPassword,
+        options.sessionSecret,
+      );
+      if (!token) {
+        return reply.code(503).send({ error: 'Admin authentication not configured' });
+      }
+
+      reply.setCookie(ADMIN_COOKIE_NAME, token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: shouldUseSecureCookie(request, options.nodeEnv),
+        path: '/',
+        maxAge: 12 * 60 * 60,
+      });
+
+      const workspace = await resolveReadWorkspace(
+        db,
+        request.cookies[SANDBOX_COOKIE_NAME],
+      );
+      return reply.code(200).send(buildSessionInfo(workspace, true));
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/admin/logout', async (request, reply) => {
+    reply.clearCookie(ADMIN_COOKIE_NAME, { path: '/' });
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    return reply.code(200).send(buildSessionInfo(workspace, false));
+  });
+
+  app.post('/api/admin/reset-canonical', async (request, reply) => {
+    if (!isAdminRequest(request)) {
+      return reply.code(403).send({ error: 'Admin session required' });
+    }
+    if (!enforceWriteRateLimit(request, reply)) return;
+
+    await resetCanonicalWorkspace(db);
+    reply.clearCookie(SANDBOX_COOKIE_NAME, { path: '/' });
+    const canonical = await getCanonicalWorkspace(db);
+    return reply.code(200).send(buildSessionInfo(canonical, true));
+  });
+
+  app.post('/api/sandbox/reset', async (request, reply) => {
+    if (!enforceWriteRateLimit(request, reply)) return;
+    await deleteSandboxBySlug(db, request.cookies[SANDBOX_COOKIE_NAME]);
+    reply.clearCookie(SANDBOX_COOKIE_NAME, { path: '/' });
+    const canonical = await getCanonicalWorkspace(db);
+    return reply.code(200).send(buildSessionInfo(canonical, isAdminRequest(request)));
+  });
+
+  // --- Full workspace snapshot ---
+
+  app.get('/api/workspace', async (request) => {
+    const isAdmin = isAdminRequest(request);
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    return loadWorkspaceSnapshot(db, workspace, isAdmin);
+  });
+
+  // --- Teams CRUD ---
+
+  app.get('/api/teams', async (request) => {
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    return db
+      .select()
+      .from(teams)
+      .where(eq(teams.workspaceId, workspace.id))
+      .orderBy(asc(teams.rotationOrder), asc(teams.name));
+  });
+
+  app.post('/api/teams', async (request, reply) => {
+    try {
+      const body = createTeamSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const [created] = await db
+        .insert(teams)
+        .values({
+          workspaceId: ctx.workspace.id,
+          name: body.name,
+          shortCode: body.shortCode,
+          color: body.color,
+          participatesInDeployRotation: body.participatesInDeployRotation,
+          rotationOrder: body.rotationOrder ?? null,
+          minDevsOnDeploy: body.minDevsOnDeploy,
+        })
+        .returning();
+
+      return reply.code(201).send(created);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/teams/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updateTeamSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [updated] = await db
+        .update(teams)
+        .set({
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.shortCode !== undefined ? { shortCode: body.shortCode } : {}),
+          ...(body.color !== undefined ? { color: body.color } : {}),
+          ...(body.participatesInDeployRotation !== undefined
+            ? { participatesInDeployRotation: body.participatesInDeployRotation }
+            : {}),
+          ...(body.rotationOrder !== undefined
+            ? { rotationOrder: body.rotationOrder }
+            : {}),
+          ...(body.minDevsOnDeploy !== undefined
+            ? { minDevsOnDeploy: body.minDevsOnDeploy }
+            : {}),
+        })
+        .where(and(eq(teams.id, targetId), eq(teams.workspaceId, ctx.workspace.id)))
+        .returning();
+
+      if (!updated) return reply.code(404).send({ error: 'Team not found' });
+      return updated;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/teams/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [deleted] = await db
+        .delete(teams)
+        .where(and(eq(teams.id, targetId), eq(teams.workspaceId, ctx.workspace.id)))
+        .returning({ id: teams.id });
+
+      if (!deleted) return reply.code(404).send({ error: 'Team not found' });
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- People & split memberships CRUD ---
+
+  app.get('/api/people', async (request) => {
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    const peopleRows = await db
+      .select()
+      .from(people)
+      .where(eq(people.workspaceId, workspace.id))
+      .orderBy(asc(people.displayName));
+
+    if (peopleRows.length === 0) return [];
+    const memberships = await db
+      .select()
+      .from(personTeams)
+      .where(inArray(personTeams.personId, peopleRows.map((p) => p.id)));
+
+    const map = new Map<string, Array<{ teamId: string; weight: number }>>();
+    for (const m of memberships) {
+      const list = map.get(m.personId) ?? [];
+      list.push({ teamId: m.teamId, weight: m.weight });
+      map.set(m.personId, list);
+    }
+    return peopleRows.map((p) => ({ ...p, teams: map.get(p.id) ?? [] }));
+  });
+
+  app.post('/api/people', async (request, reply) => {
+    try {
+      const body = createPersonSchema.parse(request.body);
+      if (hasDuplicateTeamIds(body.teams)) {
+        return reply.code(400).send({ error: 'Duplicate teamId in teams list' });
+      }
+
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const calendarId = remapId(ctx, body.calendarId);
+      const remappedTeams = body.teams.map((t) => ({
+        teamId: remapId(ctx, t.teamId),
+        weight: t.weight,
+      }));
+
+      // Verify calendar belongs to current workspace
+      const [cal] = await db
+        .select({ id: holidayCalendars.id })
+        .from(holidayCalendars)
+        .where(
+          and(
+            eq(holidayCalendars.id, calendarId),
+            eq(holidayCalendars.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .limit(1);
+      if (!cal) {
+        return reply.code(400).send({ error: 'Invalid calendarId for workspace' });
+      }
+
+      // Verify all referenced teams belong to current workspace
+      if (remappedTeams.length > 0) {
+        const teamIds = remappedTeams.map((t) => t.teamId);
+        const foundTeams = await db
+          .select({ id: teams.id })
+          .from(teams)
+          .where(
+            and(eq(teams.workspaceId, ctx.workspace.id), inArray(teams.id, teamIds)),
+          );
+        if (foundTeams.length !== teamIds.length) {
+          return reply.code(400).send({ error: 'Invalid teamId for workspace' });
+        }
+      }
+
+      const created = await db.transaction(async (tx) => {
+        const [person] = await tx
+          .insert(people)
+          .values({
+            workspaceId: ctx.workspace.id,
+            displayName: body.displayName,
+            role: body.role,
+            managerName: body.managerName ?? null,
+            calendarId,
+            active: body.active,
+          })
+          .returning();
+
+        if (!person) throw new Error('Failed to create person');
+
+        if (remappedTeams.length > 0) {
+          await tx.insert(personTeams).values(
+            remappedTeams.map((t) => ({
+              personId: person.id,
+              teamId: t.teamId,
+              weight: t.weight,
+            })),
+          );
+        }
+
+        return { ...person, teams: remappedTeams };
+      });
+
+      return reply.code(201).send(created);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/people/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updatePersonSchema.parse(request.body);
+      if (body.teams && hasDuplicateTeamIds(body.teams)) {
+        return reply.code(400).send({ error: 'Duplicate teamId in teams list' });
+      }
+
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const calendarId =
+        body.calendarId !== undefined ? remapId(ctx, body.calendarId) : undefined;
+      const remappedTeams = body.teams?.map((t) => ({
+        teamId: remapId(ctx, t.teamId),
+        weight: t.weight,
+      }));
+
+      if (calendarId !== undefined) {
+        const [cal] = await db
+          .select({ id: holidayCalendars.id })
+          .from(holidayCalendars)
+          .where(
+            and(
+              eq(holidayCalendars.id, calendarId),
+              eq(holidayCalendars.workspaceId, ctx.workspace.id),
+            ),
+          )
+          .limit(1);
+        if (!cal) {
+          return reply.code(400).send({ error: 'Invalid calendarId for workspace' });
+        }
+      }
+
+      if (remappedTeams && remappedTeams.length > 0) {
+        const teamIds = remappedTeams.map((t) => t.teamId);
+        const foundTeams = await db
+          .select({ id: teams.id })
+          .from(teams)
+          .where(
+            and(eq(teams.workspaceId, ctx.workspace.id), inArray(teams.id, teamIds)),
+          );
+        if (foundTeams.length !== teamIds.length) {
+          return reply.code(400).send({ error: 'Invalid teamId for workspace' });
+        }
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(people)
+          .where(
+            and(eq(people.id, targetId), eq(people.workspaceId, ctx.workspace.id)),
+          )
+          .limit(1);
+        if (!existing) return null;
+
+        const patch: Partial<typeof people.$inferInsert> = {};
+        if (body.displayName !== undefined) patch.displayName = body.displayName;
+        if (body.role !== undefined) patch.role = body.role;
+        if (body.managerName !== undefined) patch.managerName = body.managerName;
+        if (calendarId !== undefined) patch.calendarId = calendarId;
+        if (body.active !== undefined) patch.active = body.active;
+
+        let personRow = existing;
+        if (Object.keys(patch).length > 0) {
+          const [row] = await tx
+            .update(people)
+            .set(patch)
+            .where(
+              and(eq(people.id, targetId), eq(people.workspaceId, ctx.workspace.id)),
+            )
+            .returning();
+          if (row) personRow = row;
+        }
+
+        let teamList: Array<{ teamId: string; weight: number }>;
+        if (remappedTeams !== undefined) {
+          await tx.delete(personTeams).where(eq(personTeams.personId, targetId));
+          if (remappedTeams.length > 0) {
+            await tx.insert(personTeams).values(
+              remappedTeams.map((t) => ({
+                personId: targetId,
+                teamId: t.teamId,
+                weight: t.weight,
+              })),
+            );
+          }
+          teamList = remappedTeams;
+        } else {
+          const current = await tx
+            .select({ teamId: personTeams.teamId, weight: personTeams.weight })
+            .from(personTeams)
+            .where(eq(personTeams.personId, targetId));
+          teamList = current;
+        }
+
+        return { ...personRow, teams: teamList };
+      });
+
+      if (!updated) return reply.code(404).send({ error: 'Person not found' });
+      return updated;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/people/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [deleted] = await db
+        .delete(people)
+        .where(
+          and(eq(people.id, targetId), eq(people.workspaceId, ctx.workspace.id)),
+        )
+        .returning({ id: people.id });
+
+      if (!deleted) return reply.code(404).send({ error: 'Person not found' });
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- Holiday Calendars & Entries CRUD ---
+
+  app.get('/api/calendars', async (request) => {
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    const calRows = await db
+      .select()
+      .from(holidayCalendars)
+      .where(eq(holidayCalendars.workspaceId, workspace.id))
+      .orderBy(asc(holidayCalendars.code));
+
+    if (calRows.length === 0) return [];
+    const entryRows = await db
+      .select()
+      .from(holidayEntries)
+      .where(inArray(holidayEntries.calendarId, calRows.map((c) => c.id)))
+      .orderBy(asc(holidayEntries.startDate));
+
+    const map = new Map<string, typeof entryRows>();
+    for (const e of entryRows) {
+      const list = map.get(e.calendarId) ?? [];
+      list.push(e);
+      map.set(e.calendarId, list);
+    }
+    return calRows.map((c) => ({ ...c, entries: map.get(c.id) ?? [] }));
+  });
+
+  app.post('/api/calendars', async (request, reply) => {
+    try {
+      const body = createHolidayCalendarSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const [created] = await db
+        .insert(holidayCalendars)
+        .values({
+          workspaceId: ctx.workspace.id,
+          code: body.code,
+          name: body.name,
+        })
+        .returning();
+
+      return reply.code(201).send({ ...created, entries: [] });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/calendars/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [deleted] = await db
+        .delete(holidayCalendars)
+        .where(
+          and(
+            eq(holidayCalendars.id, targetId),
+            eq(holidayCalendars.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .returning({ id: holidayCalendars.id });
+
+      if (!deleted) return reply.code(404).send({ error: 'Calendar not found' });
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/calendars/:id/entries', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = createHolidayEntrySchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const calendarId = remapId(ctx, id);
+      const [cal] = await db
+        .select({ id: holidayCalendars.id })
+        .from(holidayCalendars)
+        .where(
+          and(
+            eq(holidayCalendars.id, calendarId),
+            eq(holidayCalendars.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .limit(1);
+      if (!cal) return reply.code(404).send({ error: 'Calendar not found' });
+
+      const [created] = await db
+        .insert(holidayEntries)
+        .values({
+          calendarId,
+          startDate: body.startDate,
+          endDate: body.endDate,
+          name: body.name,
+          kind: body.kind,
+        })
+        .returning();
+
+      return reply.code(201).send(created);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/holiday-entries/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updateHolidayEntrySchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [existing] = await db
+        .select({
+          entry: holidayEntries,
+          workspaceId: holidayCalendars.workspaceId,
+        })
+        .from(holidayEntries)
+        .innerJoin(
+          holidayCalendars,
+          eq(holidayEntries.calendarId, holidayCalendars.id),
+        )
+        .where(
+          and(
+            eq(holidayEntries.id, targetId),
+            eq(holidayCalendars.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return reply.code(404).send({ error: 'Holiday entry not found' });
+      }
+
+      const nextStart = body.startDate ?? existing.entry.startDate;
+      const nextEnd = body.endDate ?? existing.entry.endDate;
+      if (nextEnd < nextStart) {
+        return reply
+          .code(400)
+          .send({ error: 'endDate must be on or after startDate' });
+      }
+
+      const [updated] = await db
+        .update(holidayEntries)
+        .set({
+          startDate: nextStart,
+          endDate: nextEnd,
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.kind !== undefined ? { kind: body.kind } : {}),
+        })
+        .where(eq(holidayEntries.id, targetId))
+        .returning();
+
+      return updated;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/holiday-entries/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [existing] = await db
+        .select({ id: holidayEntries.id })
+        .from(holidayEntries)
+        .innerJoin(
+          holidayCalendars,
+          eq(holidayEntries.calendarId, holidayCalendars.id),
+        )
+        .where(
+          and(
+            eq(holidayEntries.id, targetId),
+            eq(holidayCalendars.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return reply.code(404).send({ error: 'Holiday entry not found' });
+      }
+
+      await db.delete(holidayEntries).where(eq(holidayEntries.id, targetId));
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- Absences CRUD ---
+
+  app.get('/api/absences', async (request, reply) => {
+    try {
+      const query = dateRangeQuerySchema.parse(request.query);
+      const workspace = await resolveReadWorkspace(
+        db,
+        request.cookies[SANDBOX_COOKIE_NAME],
+      );
+
+      const conditions = [eq(people.workspaceId, workspace.id)];
+      if (query.personId) conditions.push(eq(absences.personId, query.personId));
+      if (query.from) conditions.push(gte(absences.endDate, query.from));
+      if (query.to) conditions.push(lte(absences.startDate, query.to));
+
+      const rows = await db
+        .select({ absence: absences })
+        .from(absences)
+        .innerJoin(people, eq(absences.personId, people.id))
+        .where(and(...conditions))
+        .orderBy(asc(absences.startDate));
+
+      return rows.map((r) => r.absence);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/absences', async (request, reply) => {
+    try {
+      const body = createAbsenceSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const personId = remapId(ctx, body.personId);
+      const [person] = await db
+        .select({ id: people.id })
+        .from(people)
+        .where(
+          and(eq(people.id, personId), eq(people.workspaceId, ctx.workspace.id)),
+        )
+        .limit(1);
+      if (!person) {
+        return reply.code(400).send({ error: 'Invalid personId for workspace' });
+      }
+
+      const [created] = await db
+        .insert(absences)
+        .values({
+          personId,
+          startDate: body.startDate,
+          endDate: body.endDate,
+          status: body.status,
+          note: body.note ?? null,
+        })
+        .returning();
+
+      return reply.code(201).send(created);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/absences/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updateAbsenceSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [existing] = await db
+        .select({ absence: absences })
+        .from(absences)
+        .innerJoin(people, eq(absences.personId, people.id))
+        .where(
+          and(eq(absences.id, targetId), eq(people.workspaceId, ctx.workspace.id)),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return reply.code(404).send({ error: 'Absence not found' });
+      }
+
+      const nextStart = body.startDate ?? existing.absence.startDate;
+      const nextEnd = body.endDate ?? existing.absence.endDate;
+      if (nextEnd < nextStart) {
+        return reply
+          .code(400)
+          .send({ error: 'endDate must be on or after startDate' });
+      }
+
+      const [updated] = await db
+        .update(absences)
+        .set({
+          startDate: nextStart,
+          endDate: nextEnd,
+          ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(body.note !== undefined ? { note: body.note } : {}),
+        })
+        .where(eq(absences.id, targetId))
+        .returning();
+
+      return updated;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/absences/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [existing] = await db
+        .select({ id: absences.id })
+        .from(absences)
+        .innerJoin(people, eq(absences.personId, people.id))
+        .where(
+          and(eq(absences.id, targetId), eq(people.workspaceId, ctx.workspace.id)),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return reply.code(404).send({ error: 'Absence not found' });
+      }
+
+      await db.delete(absences).where(eq(absences.id, targetId));
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- Role Capacity Rules ---
+
+  app.get('/api/role-rules', async (request) => {
+    const workspace = await resolveReadWorkspace(
+      db,
+      request.cookies[SANDBOX_COOKIE_NAME],
+    );
+    return db
+      .select()
+      .from(roleCapacityRules)
+      .where(eq(roleCapacityRules.workspaceId, workspace.id))
+      .orderBy(asc(roleCapacityRules.role));
+  });
+
+  app.put('/api/role-rules', async (request, reply) => {
+    try {
+      const body = upsertRoleCapacityRuleSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const [upserted] = await db
+        .insert(roleCapacityRules)
+        .values({
+          workspaceId: ctx.workspace.id,
+          role: body.role,
+          minAvailableWeekdays: body.minAvailableWeekdays,
+          minAvailableDeployDays: body.minAvailableDeployDays,
+        })
+        .onConflictDoUpdate({
+          target: [roleCapacityRules.workspaceId, roleCapacityRules.role],
+          set: {
+            minAvailableWeekdays: body.minAvailableWeekdays,
+            minAvailableDeployDays: body.minAvailableDeployDays,
+          },
+        })
+        .returning();
+
+      return upserted;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/role-rules/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [deleted] = await db
+        .delete(roleCapacityRules)
+        .where(
+          and(
+            eq(roleCapacityRules.id, targetId),
+            eq(roleCapacityRules.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .returning({ id: roleCapacityRules.id });
+
+      if (!deleted) return reply.code(404).send({ error: 'Role rule not found' });
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- Deploy Slots CRUD ---
+
+  app.get('/api/deploy-slots', async (request, reply) => {
+    try {
+      const query = dateRangeQuerySchema.parse(request.query);
+      const workspace = await resolveReadWorkspace(
+        db,
+        request.cookies[SANDBOX_COOKIE_NAME],
+      );
+
+      const conditions = [eq(deploySlots.workspaceId, workspace.id)];
+      if (query.from) conditions.push(gte(deploySlots.deployDate, query.from));
+      if (query.to) conditions.push(lte(deploySlots.deployDate, query.to));
+
+      return db
+        .select()
+        .from(deploySlots)
+        .where(and(...conditions))
+        .orderBy(asc(deploySlots.deployDate));
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/deploy-slots', async (request, reply) => {
+    try {
+      const body = createDeploySlotSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const leadTeamId = remapNullableId(ctx, body.leadTeamId) ?? null;
+      const leadPersonId = remapNullableId(ctx, body.leadPersonId) ?? null;
+
+      if (leadTeamId) {
+        const [team] = await db
+          .select({ id: teams.id })
+          .from(teams)
+          .where(
+            and(eq(teams.id, leadTeamId), eq(teams.workspaceId, ctx.workspace.id)),
+          )
+          .limit(1);
+        if (!team) {
+          return reply.code(400).send({ error: 'Invalid leadTeamId for workspace' });
+        }
+      }
+
+      if (leadPersonId) {
+        const [person] = await db
+          .select({ id: people.id })
+          .from(people)
+          .where(
+            and(eq(people.id, leadPersonId), eq(people.workspaceId, ctx.workspace.id)),
+          )
+          .limit(1);
+        if (!person) {
+          return reply
+            .code(400)
+            .send({ error: 'Invalid leadPersonId for workspace' });
+        }
+      }
+
+      const [created] = await db
+        .insert(deploySlots)
+        .values({
+          workspaceId: ctx.workspace.id,
+          deployDate: body.deployDate,
+          status: body.status,
+          leadTeamId,
+          leadPersonId,
+          comment: body.comment ?? null,
+        })
+        .returning();
+
+      return reply.code(201).send(created);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/deploy-slots/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updateDeploySlotSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const leadTeamId = remapNullableId(ctx, body.leadTeamId);
+      const leadPersonId = remapNullableId(ctx, body.leadPersonId);
+
+      if (leadTeamId) {
+        const [team] = await db
+          .select({ id: teams.id })
+          .from(teams)
+          .where(
+            and(eq(teams.id, leadTeamId), eq(teams.workspaceId, ctx.workspace.id)),
+          )
+          .limit(1);
+        if (!team) {
+          return reply.code(400).send({ error: 'Invalid leadTeamId for workspace' });
+        }
+      }
+
+      if (leadPersonId) {
+        const [person] = await db
+          .select({ id: people.id })
+          .from(people)
+          .where(
+            and(eq(people.id, leadPersonId), eq(people.workspaceId, ctx.workspace.id)),
+          )
+          .limit(1);
+        if (!person) {
+          return reply
+            .code(400)
+            .send({ error: 'Invalid leadPersonId for workspace' });
+        }
+      }
+
+      const [updated] = await db
+        .update(deploySlots)
+        .set({
+          ...(body.deployDate !== undefined ? { deployDate: body.deployDate } : {}),
+          ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(leadTeamId !== undefined ? { leadTeamId } : {}),
+          ...(leadPersonId !== undefined ? { leadPersonId } : {}),
+          ...(body.comment !== undefined ? { comment: body.comment } : {}),
+        })
+        .where(
+          and(
+            eq(deploySlots.id, targetId),
+            eq(deploySlots.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .returning();
+
+      if (!updated) {
+        return reply.code(404).send({ error: 'Deploy slot not found' });
+      }
+      return updated;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/deploy-slots/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [deleted] = await db
+        .delete(deploySlots)
+        .where(
+          and(
+            eq(deploySlots.id, targetId),
+            eq(deploySlots.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .returning({ id: deploySlots.id });
+
+      if (!deleted) {
+        return reply.code(404).send({ error: 'Deploy slot not found' });
+      }
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- Planning Items CRUD ---
+
+  app.get('/api/planning-items', async (request, reply) => {
+    try {
+      const query = planningQuerySchema.parse(request.query);
+      const workspace = await resolveReadWorkspace(
+        db,
+        request.cookies[SANDBOX_COOKIE_NAME],
+      );
+
+      const conditions = [eq(planningItems.workspaceId, workspace.id)];
+      if (query.stream) conditions.push(eq(planningItems.stream, query.stream));
+      if (query.processArea) {
+        conditions.push(eq(planningItems.processArea, query.processArea));
+      }
+      if (query.from) conditions.push(gte(planningItems.endDate, query.from));
+      if (query.to) conditions.push(lte(planningItems.startDate, query.to));
+
+      return db
+        .select()
+        .from(planningItems)
+        .where(and(...conditions))
+        .orderBy(asc(planningItems.startDate), asc(planningItems.title));
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.post('/api/planning-items', async (request, reply) => {
+    try {
+      const body = createPlanningItemSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const [created] = await db
+        .insert(planningItems)
+        .values({
+          workspaceId: ctx.workspace.id,
+          stream: body.stream,
+          processArea: body.processArea ?? null,
+          title: body.title,
+          startDate: body.startDate,
+          endDate: body.endDate,
+          reminderDate: body.reminderDate ?? null,
+          deadlineDate: body.deadlineDate ?? null,
+          isTentative: body.isTentative,
+          ownerRole: body.ownerRole ?? null,
+          recurrenceRule: body.recurrenceRule ?? null,
+          notes: body.notes ?? null,
+        })
+        .returning();
+
+      return reply.code(201).send(created);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/planning-items/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updatePlanningItemSchema.parse(request.body);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [existing] = await db
+        .select()
+        .from(planningItems)
+        .where(
+          and(
+            eq(planningItems.id, targetId),
+            eq(planningItems.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return reply.code(404).send({ error: 'Planning item not found' });
+      }
+
+      const nextStart = body.startDate ?? existing.startDate;
+      const nextEnd = body.endDate ?? existing.endDate;
+      if (nextEnd < nextStart) {
+        return reply
+          .code(400)
+          .send({ error: 'endDate must be on or after startDate' });
+      }
+
+      const [updated] = await db
+        .update(planningItems)
+        .set({
+          startDate: nextStart,
+          endDate: nextEnd,
+          ...(body.stream !== undefined ? { stream: body.stream } : {}),
+          ...(body.processArea !== undefined
+            ? { processArea: body.processArea }
+            : {}),
+          ...(body.title !== undefined ? { title: body.title } : {}),
+          ...(body.reminderDate !== undefined
+            ? { reminderDate: body.reminderDate }
+            : {}),
+          ...(body.deadlineDate !== undefined
+            ? { deadlineDate: body.deadlineDate }
+            : {}),
+          ...(body.isTentative !== undefined
+            ? { isTentative: body.isTentative }
+            : {}),
+          ...(body.ownerRole !== undefined ? { ownerRole: body.ownerRole } : {}),
+          ...(body.recurrenceRule !== undefined
+            ? { recurrenceRule: body.recurrenceRule }
+            : {}),
+          ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        })
+        .where(
+          and(
+            eq(planningItems.id, targetId),
+            eq(planningItems.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .returning();
+
+      return updated;
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.delete('/api/planning-items/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const ctx = await resolveWriteContext(request, reply);
+      if (!ctx) return;
+
+      const targetId = remapId(ctx, id);
+      const [deleted] = await db
+        .delete(planningItems)
+        .where(
+          and(
+            eq(planningItems.id, targetId),
+            eq(planningItems.workspaceId, ctx.workspace.id),
+          ),
+        )
+        .returning({ id: planningItems.id });
+
+      if (!deleted) {
+        return reply.code(404).send({ error: 'Planning item not found' });
+      }
+      return reply.code(204).send();
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+}

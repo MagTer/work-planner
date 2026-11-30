@@ -5,12 +5,24 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { HealthResponse, MetaResponse } from '../shared/index.js';
+import type { AppDatabase } from './db/client.js';
+import { registerApiRoutes } from './routes/api.js';
 
 export type DbHealthCheck = () => Promise<boolean>;
 
 export interface BuildAppOptions {
   logger?: boolean | { level: string; redact: readonly string[] };
   checkDb?: DbHealthCheck;
+  db?: AppDatabase;
+  nodeEnv?: string;
+  adminPassword?: string;
+  sessionSecret?: string;
+  sandboxTtlMs?: number;
+  sandboxMaxActive?: number;
+  rateLimits?: {
+    loginMaxPerWindow?: number;
+    writeMaxPerWindow?: number;
+  };
   staticDir?: string;
   version?: string;
 }
@@ -45,6 +57,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         ? loggerOption
         : { level: loggerOption.level, redact: [...loggerOption.redact] },
     bodyLimit: 5 * 1024 * 1024,
+    trustProxy: true,
   });
 
   app.register(fastifyCookie);
@@ -76,6 +89,18 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     };
     return body;
   });
+
+  if (options.db) {
+    registerApiRoutes(app, {
+      db: options.db,
+      nodeEnv: options.nodeEnv ?? process.env.NODE_ENV ?? 'development',
+      adminPassword: options.adminPassword,
+      sessionSecret: options.sessionSecret,
+      sandboxTtlMs: options.sandboxTtlMs ?? 24 * 60 * 60 * 1000,
+      sandboxMaxActive: options.sandboxMaxActive ?? 50,
+      rateLimits: options.rateLimits,
+    });
+  }
 
   const staticDir = options.staticDir ?? defaultClientDir();
   if (existsSync(join(staticDir, 'index.html'))) {
