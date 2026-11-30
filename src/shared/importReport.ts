@@ -10,6 +10,8 @@ export const IMPORT_WARNING_CODES = [
   /** Text other than an absence token in a vacation cell (e.g. a foreign holiday name). */
   'vacation_label',
   'person_without_team',
+  /** A name listed on more than one Vacations row: only the first row is read. */
+  'duplicate_person',
   'person_without_role',
   /** The workbook carries no per-team deploy floor; `minDevsOnDeploy` was set to 1. */
   'min_devs_defaulted',
@@ -44,8 +46,8 @@ export interface ImportReport {
   anonymized: boolean;
   /** Name occurrences replaced by the anonymizer, in names and in free text. */
   namesReplaced: number;
-  /** Calendar year that month-only Target Content periods were placed in. */
-  targetYear: number;
+  /** Calendar year for month-only Target Content periods; null when the workbook has no dates. */
+  targetYear: number | null;
   sheets: Array<{ name: string; status: 'read' | 'missing' }>;
   counts: {
     people: number;

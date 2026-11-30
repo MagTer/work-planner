@@ -459,3 +459,34 @@ describe('hostile workbook shapes (review of PR #7)', () => {
     expect(plan.people[0]!.displayName).not.toMatch(/Exempel/);
   });
 });
+
+describe('second review of PR #7', () => {
+  it('runs every free-text path through the anonymizer: status values and holiday names', () => {
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'Bo Exempel')}${inl('C6', 'Developer')}</row>`,
+      'Deploy Schedule': `<row r="1">${inl('A1', 'Date')}${inl('B1', 'Status')}</row><row r="2"><c r="A2"><v>45958</v></c>${inl('B2', 'ask Bo Exempel')}</row>`,
+      'Public Holidays': `<row r="1">${inl('A1', 'Date')}${inl('B1', 'Holiday')}</row><row r="2"><c r="A2"><v>45960</v></c>${inl('B2', 'Exempel farewell')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: true });
+    expect(JSON.stringify(plan)).not.toMatch(/Exempel/);
+    expect(plan.calendars[0]!.entries).toHaveLength(1);
+    expect(plan.report.warnings.find((w) => w.code === 'unknown_deploy_status')!.count).toBe(1);
+  });
+
+  it('reports a person listed twice instead of dropping the second row silently', () => {
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P One')}${inl('C6', 'Developer')}</row><row r="7">${inl('A7', 'P One')}${inl('C7', 'Developer')}${inl('E7', 'x')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    expect(plan.people).toHaveLength(1);
+    expect(plan.report.warnings).toContainEqual({ code: 'duplicate_person', sheet: 'Vacations', row: 7 });
+  });
+
+  it('re-imports the export of a workspace with no dated records', () => {
+    const empty: ExportRecords = {
+      teams: [], people: [], calendars: [], absences: [], roleCapacityRules: [], deploySlots: [], planningItems: [],
+    };
+    const plan = importTeamPlanning(readWorkbook(buildWorkbookXlsx(empty)), { anonymize: true });
+    expect(plan.people).toEqual([]);
+  });
+});

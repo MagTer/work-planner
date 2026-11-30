@@ -346,7 +346,12 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   const seenNames = new Set<string>();
   for (const r of rowNumbers(vac, headerRow + 1)) {
     const name = str(getCell(vac, r, 1));
-    if (!name || seenNames.has(name)) continue;
+    if (!name) continue;
+    if (seenNames.has(name)) {
+      // Only the first row of a name is read; say so rather than lose the second one's cells.
+      warn(ctx, { code: 'duplicate_person', sheet: SHEETS.vacations, row: r });
+      continue;
+    }
     seenNames.add(name);
     const teamText = str(getCell(vac, r, 2));
     const role = str(getCell(vac, r, 3));
@@ -372,6 +377,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     comment: string | null;
   }
   const rawSlots: RawSlot[] = [];
+  const pendingWarnings: Array<(textOut: (t: string) => string) => ImportWarning> = [];
   const rotationOrder: string[] = [];
   if (dep) {
     const cDate = headerColumn(dep, 1, ['date']) ?? 1;
@@ -413,12 +419,13 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       rawSlots.push({ date, status, team, person: str(getCell(dep, r, cPerson)), comment });
     }
     if (unknownStatuses.size) {
-      warn(ctx, {
+      // Emitted after the anonymizer exists: a status cell may hold anything, a name included.
+      pendingWarnings.push((out) => ({
         code: 'unknown_deploy_status',
         sheet: SHEETS.deploy,
         count: unknownStatusRows,
-        values: [...unknownStatuses].sort(),
-      });
+        values: [...unknownStatuses].map(out).sort(),
+      }));
     }
     const ignored = countIgnored(dep, 1, new Set([cDate, cStatus, cTeam, cPerson, cComment]));
     if (ignored) warn(ctx, { code: 'ignored_cells', sheet: SHEETS.deploy, count: ignored });
@@ -434,6 +441,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     : null;
   const nameOut = (n: string) => (anon ? anon.name(n) : n);
   const textOut = (t: string | null) => (t === null ? null : anon ? anon.text(t) : t);
+  for (const make of pendingWarnings) warn(ctx, make((t) => textOut(t)!));
 
   // ---- Teams ----
   const teamNames: string[] = [...rotationOrder];
@@ -665,7 +673,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     for (const [name, dates] of byName) {
       const kind: HolidayKind = /break|lov\b/i.test(name) ? 'school_break' : 'public_holiday';
       for (const [startDate, endDate] of coalesceDates(dates, false)) {
-        holidayEntries.push({ startDate, endDate, name, kind });
+        holidayEntries.push({ startDate, endDate, name: textOut(name)!, kind });
       }
     }
     holidayEntries.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.name.localeCompare(b.name));
@@ -683,9 +691,6 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       if (allDates[0]) return Number(allDates[0].slice(0, 4));
       return null;
     })();
-  if (targetYear === null) {
-    throw new ImportError('no_target_year', 'No dates in Vacations to place Target Content in');
-  }
 
   const tc = findSheet(wb, SHEETS.target);
   if (tc) {
@@ -717,6 +722,11 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       if (!first || !end) {
         warn(ctx, { code: 'target_content_without_period', sheet: SHEETS.target, row: r });
         continue;
+      }
+      // Only a row that needs a year can fail for want of one: an empty workspace's export,
+      // with no dates and no Target Content rows, re-imports.
+      if (targetYear === null) {
+        throw new ImportError('no_target_year', 'No dates in Vacations to place Target Content in');
       }
       const startDate = isoOf(targetYear, first.month, first.day ?? 1);
       const wraps = end.month < first.month || (end.month === first.month && (end.day ?? 31) < (first.day ?? 1));
