@@ -17,8 +17,14 @@ import { XMLParser } from 'fast-xml-parser';
 export const XLSX_LIMITS = {
   maxUploadBytes: 5 * 1024 * 1024,
   maxEntries: 500,
-  maxPartBytes: 48 * 1024 * 1024,
-  maxTotalBytes: 96 * 1024 * 1024,
+  /**
+   * Inflated bytes a part / all parts may reach. Each is parsed in full, on the request thread.
+   * MEASURED 2026-11-30: the real workbook's largest part is 2.4 MB and all of them sum to
+   * 3.1 MB, so 16 / 32 MiB keep 6-10x headroom. Lowered from 48 / 96 MiB after the third
+   * PR #7 review noted the CPU and memory each request could claim.
+   */
+  maxPartBytes: 16 * 1024 * 1024,
+  maxTotalBytes: 32 * 1024 * 1024,
   /**
    * Inflated/compressed. MEASURED 2026-11-30 on the real `Team Planning.xlsx` (one sample): the
    * worst part was the 2.4 MB `Overview` sheet at 18.5x. 400x is a hypothesis with ~20x
@@ -118,6 +124,7 @@ export function columnLetters(index: number): string {
 }
 
 const DAY_MS = 86_400_000;
+const LAST_EXCEL_DAY_MS = Date.UTC(9999, 11, 31);
 
 /**
  * Excel serial date → ISO date. The 1900 system counts from 1899-12-30 for every serial after
@@ -127,12 +134,12 @@ const DAY_MS = 86_400_000;
 export function serialToIsoDate(serial: number, date1904 = false): string | null {
   if (!Number.isFinite(serial)) return null;
   const whole = Math.floor(serial);
-  if (date1904) {
-    if (whole < 0) return null;
-    return new Date(Date.UTC(1904, 0, 1) + whole * DAY_MS).toISOString().slice(0, 10);
-  }
-  if (whole <= 60) return null;
-  return new Date(Date.UTC(1899, 11, 30) + whole * DAY_MS).toISOString().slice(0, 10);
+  if (date1904 ? whole < 0 : whole <= 60) return null;
+  const ms = (date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)) + whole * DAY_MS;
+  // Excel's last date. Past it, toISOString() either throws (1e12) or writes "+010000-01",
+  // which every later date step rejects with a RangeError — a 500 (third PR #7 review).
+  if (ms > LAST_EXCEL_DAY_MS) return null;
+  return new Date(ms).toISOString().slice(0, 10);
 }
 
 export function isoDateToSerial(iso: string): number {

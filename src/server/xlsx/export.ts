@@ -6,6 +6,7 @@
 // - absence notes on token statuses, and all but one status where absences overlap on a day
 //   (priority: confirmed, parental leave, other leave, half day, preliminary);
 // - role capacity rules and `minDevsOnDeploy` (the workbook has no place for them);
+// - `active: false` (Vacations has no such column; everyone re-imports as active);
 // - the year of multi-day HR and ceremony items (Target Content holds month and day only;
 //   they re-import into one target year, so items spanning several years collapse);
 // - absences more than EXPORT_MAX_DAYS after the first exported day.

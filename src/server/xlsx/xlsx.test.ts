@@ -77,6 +77,21 @@ describe('workbook reader (R8: bounded, data only)', () => {
     expect(code(() => readWorkbook(bomb))).toBe('compression_ratio');
 
     expect(code(() => readWorkbook(zipSync({ 'hello.txt': strToU8('hi') })))).toBe('not_a_workbook');
+
+    // Over the per-part budget but compressing only ~4x, so the ratio cap does not catch it.
+    const big = new Uint8Array(XLSX_LIMITS.maxPartBytes + 1024);
+    let seed = 1;
+    for (let i = 0; i < big.length; i++) {
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      big[i] = 65 + (seed >>> 30); // four letters: ~2 bits of entropy per byte
+    }
+    const heavy = zipSync({ 'xl/worksheets/sheet1.xml': big }, { level: 9 });
+    expect(heavy.byteLength).toBeLessThan(XLSX_LIMITS.maxUploadBytes);
+    expect(code(() => readWorkbook(heavy))).toBe('part_too_large');
+    // The budgets are a measured choice (real workbook: 2.4 MB largest part, 3.1 MB in all);
+    // raising them is a decision, so it has to change this line too.
+    expect(XLSX_LIMITS.maxPartBytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(XLSX_LIMITS.maxTotalBytes).toBeLessThanOrEqual(32 * 1024 * 1024);
   });
 });
 
@@ -488,5 +503,22 @@ describe('second review of PR #7', () => {
     };
     const plan = importTeamPlanning(readWorkbook(buildWorkbookXlsx(empty)), { anonymize: true });
     expect(plan.people).toEqual([]);
+  });
+});
+
+describe('third review of PR #7', () => {
+  it('treats date serials past 9999-12-31 as unreadable, not as a crash', () => {
+    expect(serialToIsoDate(2958465)).toBe('9999-12-31');
+    expect(serialToIsoDate(2958466)).toBeNull();
+    expect(serialToIsoDate(3_000_000)).toBeNull();
+    expect(serialToIsoDate(1e12)).toBeNull();
+    const wb = rawWorkbook({
+      Vacations: `<row r="2"><c r="E2"><v>45953</v></c><c r="F2"><v>3000000</v></c><c r="G2"><v>45955</v></c><c r="H2"><v>1e12</v></c></row><row r="5">${inl('A5', 'What/Who')}${inl('B5', 'Team')}${inl('C5', 'Role')}</row><row r="6">${inl('A6', 'P One')}${inl('C6', 'Developer')}${inl('H6', 'x')}</row>`,
+      'Demo Schedule': `<row r="1">${inl('A1', 'Date')}</row><row r="2"><c r="A2"><v>1e12</v></c>${inl('B2', 'Demo')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Demo Schedule', row: 2 });
+    expect(plan.report.warnings).toContainEqual({ code: 'date_cell_inferred', sheet: 'Vacations', count: 1, values: ['F2'] });
+    expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Vacations', row: 2, count: 1 });
   });
 });
