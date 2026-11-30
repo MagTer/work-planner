@@ -1111,6 +1111,11 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       expect(report.mode).toBe('preview');
       expect(report.report.anonymized).toBe(true);
       expect(report.report.counts).toMatchObject({ people: 7, absences: 7 });
+      // Dry-run diff (plan, unit 4): what the commit would replace, beside what it brings.
+      expect(preview.json<{ replaces: Record<string, number> }>().replaces).toMatchObject({
+        people: 54,
+        teams: 12,
+      });
       expect(leaks(preview.body)).toEqual([]);
 
       // A visitor may not switch the anonymizer off; refused, not silently overridden.

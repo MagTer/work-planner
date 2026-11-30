@@ -610,3 +610,26 @@ describe('fifth review of PR #7: name-count bounds', () => {
     expect(plan.report.warnings).toContainEqual({ code: 'duplicate_person', sheet: 'Vacations', row: 7 });
   });
 });
+
+describe('sixth review of PR #7', () => {
+  it('counts a team named twice in one cell once', () => {
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P One')}${inl('B6', 'Alpha / Alpha / Beta')}${inl('C6', 'Developer')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    expect(plan.people[0]!.teams).toEqual([
+      { name: 'Alpha', weight: 0.5 },
+      { name: 'Beta', weight: 0.5 },
+    ]);
+  });
+
+  it('scrubs a deploy lead named nowhere else, wherever the name appears', () => {
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P One')}${inl('C6', 'Developer')}</row>`,
+      'Deploy Schedule': `<row r="1">${inl('A1', 'Date')}${inl('B1', 'Status')}${inl('D1', 'Responsible Person')}${inl('E1', 'Comment')}</row><row r="2"><c r="A2"><v>45958</v></c>${inl('B2', 'Deploy')}${inl('D2', 'Vera Okänd')}${inl('E2', 'Ask Vera Okänd first')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: true });
+    expect(JSON.stringify(plan)).not.toMatch(/Okänd|Vera/);
+    expect(plan.report.warnings.map((w) => w.code)).toContain('lead_person_not_found');
+  });
+});

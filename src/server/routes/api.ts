@@ -1593,7 +1593,20 @@ export function registerApiRoutes(
           targetYear: query.targetYear,
         });
         if (query.mode === 'preview') {
-          return reply.code(200).send({ mode: 'preview', report: plan.report });
+          // The dry-run diff: a commit replaces the whole workspace, so beside what the workbook
+          // brings, show what would go. It is the workspace a commit would write to now (the
+          // caller's sandbox, else canonical, which a visitor's commit forks first).
+          const target = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+          const current = await loadWorkspaceSnapshot(db, target, false);
+          const replaces = {
+            people: current.people.length,
+            teams: current.teams.length,
+            holidayEntries: current.calendars.reduce((n, c) => n + c.entries.length, 0),
+            absences: current.absences.length,
+            deploySlots: current.deploySlots.length,
+            planningItems: current.planningItems.length,
+          };
+          return reply.code(200).send({ mode: 'preview', report: plan.report, replaces });
         }
         return await withWriteContext(request, reply, async (ctx) => {
           // An admin may import real names anywhere, the canonical workspace included: in this

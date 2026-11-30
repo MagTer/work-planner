@@ -379,7 +379,8 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     if (!role) warn(ctx, { code: 'person_without_role', sheet: SHEETS.vacations, row: r });
     rawPeople.push({
       name,
-      teams: teamText ? teamText.split('/').map((t) => t.trim()).filter(Boolean) : [],
+      // Unique per person: "Alpha / Alpha" is one membership (person_teams is keyed on it).
+      teams: teamText ? [...new Set(teamText.split('/').map((t) => t.trim()).filter(Boolean))] : [],
       role: role ?? 'Unknown',
       manager: str(getCell(vac, r, 4))?.slice(0, 120) ?? null,
       row: r,
@@ -460,11 +461,15 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   }
 
   // ---- Anonymizer: every person and manager name, in order of first appearance ----
-  // Only leads who are people of this workbook: an unknown lead is dropped with a warning, and
-  // letting every distinct status-row name into the anonymizer would grow its pattern with the
-  // number of deploy rows, not people (fifth PR #7 review).
+  // Every name from the lead column goes to the anonymizer, people of this workbook or not:
+  // an unknown lead is dropped from the slot, but the same name may stand in a comment (sixth
+  // PR #7 review). Distinct unknown leads count against the people cap, so the anonymizer's
+  // pattern stays bounded by names, not deploy rows.
   const knownPeople = new Set(rawPeople.map((p) => p.name));
-  const leadNames = rawSlots.map((s) => s.person).filter((p): p is string => !!p && knownPeople.has(p));
+  const leadNames = [...new Set(rawSlots.map((s) => s.person).filter((p): p is string => !!p))];
+  if (leadNames.filter((n) => !knownPeople.has(n)).length > IMPORT_LIMITS.maxPeople) {
+    throw new ImportError('too_many_people', `More than ${IMPORT_LIMITS.maxPeople} unknown deploy leads`);
+  }
   const anon: NameAnonymizer | null = options.anonymize
     ? createNameAnonymizer([
         ...rawPeople.flatMap((p) => [p.name, ...(p.manager ? [p.manager] : [])]),
