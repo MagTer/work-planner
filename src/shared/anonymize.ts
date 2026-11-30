@@ -71,7 +71,10 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
       realNames.push(n);
     }
   }
-  const realTokens = new Set(realNames.flatMap((n) => n.split(/\s+/)));
+  // Hyphenated given names count part by part too: "Anna-Karin" yields Anna-Karin, Anna, Karin.
+  const realTokens = new Set(
+    realNames.flatMap((n) => n.split(/\s+/).flatMap((w) => [w, ...w.split('-')])),
+  );
   // The candidate pointer only moves forward, so the scan of the 40 × 41 list costs at most its
   // length in total. An upload that names every synthetic first (or last) name exhausts it; an
   // unbounded search then never ended (eighth PR #7 review: 40 such rows hung the request).
@@ -98,9 +101,14 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
   for (const [real, fake] of full) {
     const realParts = real.split(/\s+/);
     const fakeParts = fake.split(/\s+/);
-    realParts.forEach((p, i) => {
-      if (p.length < 2 || parts.has(p)) return;
-      parts.set(p, fakeParts[Math.min(i, fakeParts.length - 1)]!);
+    realParts.forEach((word, i) => {
+      const fakeWord = fakeParts[Math.min(i, fakeParts.length - 1)]!;
+      // A hyphenated word and each of its pieces map to the same synthetic word, so "Karin"
+      // alone is caught as well as "Anna-Karin" (tenth PR #7 review).
+      for (const p of [word, ...word.split('-')]) {
+        if (p.length < 2 || parts.has(p)) continue;
+        parts.set(p, fakeWord);
+      }
     });
   }
 
@@ -118,9 +126,15 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     ...[...full.keys()].sort((x, y) => y.length - x.length),
     ...[...parts.keys()].sort((x, y) => y.length - x.length),
   ];
-  // \p{L} boundaries: \b does not treat å, ä, ö as word characters.
+  // \p{L} boundaries: \b does not treat å, ä, ö as word characters. A Swedish possessive glued
+  // to the name ("Bos semester", "Exempels deploy", "Lars'", "Exempel:s") is part of the match
+  // and kept on the synthetic name: a strict right boundary let all of those through (tenth
+  // PR #7 review).
   const re = keys.length
-    ? new RegExp(`(?<![\\p{L}\\p{N}])(${keys.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}])`, 'giu')
+    ? new RegExp(
+        `(?<![\\p{L}\\p{N}])(${keys.map(escapeRegExp).join('|')})(s|:s|')?(?![\\p{L}\\p{N}])`,
+        'giu',
+      )
     : null;
 
   let replacements = 0;
@@ -133,16 +147,16 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     },
     text(value: string): string {
       if (!re) return value;
-      return value.replace(re, (m) => {
-        let out = fullByLower.get(m.toLowerCase());
+      return value.replace(re, (m: string, name: string, suffix: string | undefined) => {
+        let out = fullByLower.get(name.toLowerCase());
         if (out === undefined) {
-          const part = partByLower.get(m.toLowerCase());
-          const acronym = m.length <= 3 && m === m.toUpperCase() && m !== part?.real;
+          const part = partByLower.get(name.toLowerCase());
+          const acronym = name.length <= 3 && name === name.toUpperCase() && name !== part?.real;
           out = part && !acronym ? part.fake : undefined;
         }
         if (out === undefined) return m;
         replacements++;
-        return out;
+        return out + (suffix ?? '');
       });
     },
     get replacements() {

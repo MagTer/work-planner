@@ -32,9 +32,11 @@ function code(fn: () => unknown): string {
 
 /** Every name part of the fixture as a whole word, Unicode-aware. */
 function leakedNames(text: string): string[] {
-  const parts = new Set(FIXTURE_NAMES.flatMap((n) => [n, ...n.split(/\s+/)]));
+  const parts = new Set(FIXTURE_NAMES.flatMap((n) => [n, ...n.split(/[\s-]+/)]));
+  // Left word boundary, and a right one that tolerates a glued Swedish possessive ("Bos"):
+  // a whole-word check was blind to exactly the leak the tenth PR #7 review found.
   return [...parts].filter((p) =>
-    new RegExp(`(?<![\\p{L}\\p{N}])${p}(?![\\p{L}\\p{N}])`, 'u').test(text),
+    new RegExp(`(?<![\\p{L}\\p{N}])${p}(?:s|:s|')?(?![\\p{L}\\p{N}])`, 'iu').test(text),
   );
 }
 
@@ -698,4 +700,35 @@ describe('ninth review of PR #7: no quadratic builders', () => {
     expect(['built', 'too_large']).toContain(outcome);
     expect(performance.now() - t0).toBeLessThan(5000);
   }, 120_000);
+});
+
+describe('tenth review of PR #7: names with glued suffixes and hyphens', () => {
+  it('scrubs Swedish possessives and hyphenated given names in free text', () => {
+    const an = createNameAnonymizer(['Bo Exempel', 'Anna-Karin Prov']);
+    const out = an.text("Bos semester; täcker för Exempels deploy; Lars' och Exempel:s; Karin tar över; Anna-Karins kod");
+    expect(out).not.toMatch(/\bBos\b|Exempel|Karin|Anna/);
+    expect(out).toMatch(/s semester/); // the possessive survives on the synthetic name
+  });
+
+  it('refuses or truncates a part whose ZIP header understates its size, never inflating past it', () => {
+    const n = 4 * 1024 * 1024;
+    const big = new Uint8Array(n);
+    let seed = 1;
+    for (let i = 0; i < n; i++) {
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      big[i] = 65 + (seed >>> 30);
+    }
+    const zip = zipSync({ 'xl/worksheets/sheet1.xml': big, 'xl/workbook.xml': strToU8('<workbook/>') }, { level: 6 });
+    const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    dv.setUint32(22, 1024, true); // local header: uncompressed size
+    for (let i = zip.length - 22; i >= 0; i--) {
+      if (dv.getUint32(i, true) === 0x02014b50 && new TextDecoder().decode(zip.subarray(i + 46, i + 46 + 24)) === 'xl/worksheets/sheet1.xml') {
+        dv.setUint32(i + 24, 1024, true);
+        break;
+      }
+    }
+    // MEASURED 2026-11-30 (fflate 0.8.3): output stops at the declared size, silently. Whatever
+    // happens next, the reader must not throw anything but an XlsxError.
+    expect(code(() => readWorkbook(zip))).not.toMatch(/^other/);
+  });
 });

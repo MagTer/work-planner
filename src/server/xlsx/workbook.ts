@@ -1,8 +1,11 @@
 // Bounded, data-only `.xlsx` reader (work-planner:WORK-PLANNER-R8). The upload is untrusted:
 //
 // - ZIP: only the parts a workbook needs are inflated; the entry count, each part's declared
-//   size, their sum and the compression ratio are capped before inflating, and the actual
-//   output is checked again after (a declared size can lie).
+//   size, their sum and the compression ratio are capped before inflating. A declared size can
+//   lie low, but that does not get past the cap. MEASURED 2026-11-30 with fflate 0.8.3: a 40 MiB
+//   part whose headers declared 1 MiB came out as exactly 1 MiB in 171 ms, silently cut short.
+//   Inflating never goes past the declared, capped size. The check on the actual output stays as
+//   a second line for any other library, but with fflate it cannot fire.
 // - XML: any part carrying a DOCTYPE is refused before parsing. MEASURED 2026-11-30 with
 //   fast-xml-parser 5.12.1: `<!DOCTYPE x [<!ENTITY a "AAAA">]><x>&a;&a;</x>` parsed to
 //   "AAAAAAAA" — internal entities are expanded, which is the billion-laughs vector.
