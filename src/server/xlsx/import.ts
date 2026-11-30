@@ -33,6 +33,14 @@ export const SHEETS = {
 export const OPERATIONS_CALENDAR = { code: 'SE', name: 'Sweden (SE)' } as const;
 export const DEFAULT_MIN_DEVS_ON_DEPLOY = 1;
 
+/**
+ * Most people and teams one import may create. MEASURED 2026-11-30: the real workbook has 54
+ * people and 12 teams. Without a cap, a single cell "Team1/…/Team100000" kept the request thread
+ * busy for over 300 s (fifth PR #7 review; the reproducing test was killed at its timeout).
+ * Every lookup below is a Set or Map, so cost is linear up to the caps.
+ */
+export const IMPORT_LIMITS = { maxPeople: 2000, maxTeams: 500 } as const;
+
 const TEAM_COLORS = [
   '#2563eb', '#0891b2', '#7c3aed', '#db2777', '#ea580c', '#059669', '#475569', '#0d9488',
   '#d97706', '#65a30d', '#e11d48', '#4f46e5', '#0284c7', '#9333ea', '#ca8a04', '#16a34a',
@@ -97,7 +105,12 @@ export interface ImportOptions {
 
 export class ImportError extends Error {
   constructor(
-    readonly code: 'vacations_missing' | 'vacations_header_not_found' | 'no_target_year',
+    readonly code:
+      | 'vacations_missing'
+      | 'vacations_header_not_found'
+      | 'no_target_year'
+      | 'too_many_people'
+      | 'too_many_teams',
     message: string,
   ) {
     super(message);
@@ -246,14 +259,17 @@ function warn(ctx: Ctx, w: ImportWarning): void {
   ctx.warnings.push(w);
 }
 
-function shortCodeFor(name: string, taken: Set<string>): string {
+function shortCodeFor(name: string, taken: Set<string>, nextSuffix: Map<string, number>): string {
   const words = name.split(/[\s&/]+/).filter(Boolean);
   let base = (
     words.length > 1 ? words.map((w) => w[0]).join('') : (words[0] ?? 'T').slice(0, 3)
   ).toUpperCase();
   base = base.slice(0, 10) || 'T';
+  // A counter per base: probing TEA2, TEA3 … from 2 each time is quadratic in same-base teams.
   let code = base;
-  for (let i = 2; taken.has(code); i++) code = `${base}${i}`;
+  let i = nextSuffix.get(base) ?? 2;
+  while (taken.has(code)) code = `${base}${i++}`;
+  nextSuffix.set(base, i);
   taken.add(code);
   return code;
 }
@@ -345,7 +361,9 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   const rawPeople: RawPerson[] = [];
   const seenNames = new Set<string>();
   for (const r of rowNumbers(vac, headerRow + 1)) {
-    const name = str(getCell(vac, r, 1));
+    // Cut to the stored width first, so names equal there are caught as duplicates here
+    // instead of merging onto one person at commit.
+    const name = str(getCell(vac, r, 1))?.slice(0, 120) ?? null;
     if (!name) continue;
     if (seenNames.has(name)) {
       // Only the first row of a name is read; say so rather than lose the second one's cells.
@@ -353,6 +371,9 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       continue;
     }
     seenNames.add(name);
+    if (seenNames.size > IMPORT_LIMITS.maxPeople) {
+      throw new ImportError('too_many_people', `More than ${IMPORT_LIMITS.maxPeople} people`);
+    }
     const teamText = str(getCell(vac, r, 2));
     const role = str(getCell(vac, r, 3));
     if (!role) warn(ctx, { code: 'person_without_role', sheet: SHEETS.vacations, row: r });
@@ -360,7 +381,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       name,
       teams: teamText ? teamText.split('/').map((t) => t.trim()).filter(Boolean) : [],
       role: role ?? 'Unknown',
-      manager: str(getCell(vac, r, 4)),
+      manager: str(getCell(vac, r, 4))?.slice(0, 120) ?? null,
       row: r,
     });
   }
@@ -379,6 +400,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   const rawSlots: RawSlot[] = [];
   const pendingWarnings: Array<(textOut: (t: string) => string) => ImportWarning> = [];
   const rotationOrder: string[] = [];
+  const inRotation = new Set<string>();
   if (dep) {
     const cDate = headerColumn(dep, 1, ['date']) ?? 1;
     const cStatus = headerColumn(dep, 1, ['status']) ?? 2;
@@ -415,7 +437,13 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       }
       seenDates.add(date);
       const team = str(getCell(dep, r, cTeam));
-      if (team && !rotationOrder.includes(team)) rotationOrder.push(team);
+      if (team && !inRotation.has(team)) {
+        inRotation.add(team);
+        rotationOrder.push(team);
+        if (inRotation.size > IMPORT_LIMITS.maxTeams) {
+          throw new ImportError('too_many_teams', `More than ${IMPORT_LIMITS.maxTeams} teams`);
+        }
+      }
       rawSlots.push({ date, status, team, person: str(getCell(dep, r, cPerson)), comment });
     }
     if (unknownStatuses.size) {
@@ -432,7 +460,11 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   }
 
   // ---- Anonymizer: every person and manager name, in order of first appearance ----
-  const leadNames = rawSlots.map((s) => s.person).filter((p): p is string => !!p);
+  // Only leads who are people of this workbook: an unknown lead is dropped with a warning, and
+  // letting every distinct status-row name into the anonymizer would grow its pattern with the
+  // number of deploy rows, not people (fifth PR #7 review).
+  const knownPeople = new Set(rawPeople.map((p) => p.name));
+  const leadNames = rawSlots.map((s) => s.person).filter((p): p is string => !!p && knownPeople.has(p));
   const anon: NameAnonymizer | null = options.anonymize
     ? createNameAnonymizer([
         ...rawPeople.flatMap((p) => [p.name, ...(p.manager ? [p.manager] : [])]),
@@ -445,24 +477,37 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
 
   // ---- Teams ----
   const teamNames: string[] = [...rotationOrder];
-  for (const p of rawPeople) for (const t of p.teams) if (!teamNames.includes(t)) teamNames.push(t);
+  const seenTeams = new Set(teamNames);
+  for (const p of rawPeople) {
+    for (const t of p.teams) {
+      if (seenTeams.has(t)) continue;
+      seenTeams.add(t);
+      teamNames.push(t);
+      if (seenTeams.size > IMPORT_LIMITS.maxTeams) {
+        throw new ImportError('too_many_teams', `More than ${IMPORT_LIMITS.maxTeams} teams`);
+      }
+    }
+  }
   // Team names are kept as written: they are not secret (operator, 2026-11-30, J10 in §7 of
   // the plan). They are only cut to the column width and kept unique after the cut.
   const teamOutByRaw = new Map<string, string>();
+  const usedTeamNames = new Set<string>();
   for (const raw of teamNames) {
     const base = raw.slice(0, 96);
     let out = base;
-    for (let i = 2; [...teamOutByRaw.values()].includes(out); i++) out = `${base} ${i}`;
+    for (let i = 2; usedTeamNames.has(out); i++) out = `${base} ${i}`;
+    usedTeamNames.add(out);
     teamOutByRaw.set(raw, out);
   }
   const teamOut = (raw: string | null) => (raw === null ? null : teamOutByRaw.get(raw)!);
   const codes = new Set<string>();
+  const codeSuffix = new Map<string, number>();
   const teams: ImportPlan['teams'] = teamNames.map((raw, i) => {
     const order = rotationOrder.indexOf(raw);
     const name = teamOut(raw)!;
     return {
       name,
-      shortCode: shortCodeFor(name, codes),
+      shortCode: shortCodeFor(name, codes, codeSuffix),
       color: TEAM_COLORS[i % TEAM_COLORS.length]!,
       participatesInDeployRotation: order >= 0,
       rotationOrder: order >= 0 ? order + 1 : null,

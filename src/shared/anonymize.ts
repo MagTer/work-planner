@@ -63,9 +63,13 @@ function escapeRegExp(s: string): string {
  */
 export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
   const realNames: string[] = [];
+  const seen = new Set<string>();
   for (const raw of names) {
     const n = raw.trim();
-    if (n && !realNames.includes(n)) realNames.push(n);
+    if (n && !seen.has(n)) {
+      seen.add(n);
+      realNames.push(n);
+    }
   }
   const realTokens = new Set(realNames.flatMap((n) => n.split(/\s+/)));
   const full = new Map<string, string>();
@@ -85,9 +89,14 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     });
   }
 
-  // Full names match in any letter case ("BO EXEMPEL" in a comment); single parts only in their
-  // own case, so the role "BO" is not mistaken for the name "Bo".
+  // Full names and single parts match in any letter case ("EXEMPEL", "exempel"). The one
+  // exception: an all-caps match of three letters or fewer that is not the part's own spelling
+  // ("BO" for the name "Bo") is read as an acronym — roles like PO, BA, UX — and left alone.
   const fullByLower = new Map([...full].map(([k, v]) => [k.toLowerCase(), v]));
+  const partByLower = new Map<string, { real: string; fake: string }>();
+  for (const [real, fake] of parts) {
+    if (!partByLower.has(real.toLowerCase())) partByLower.set(real.toLowerCase(), { real, fake });
+  }
   // One pass over one alternation — full names first, longest first, then parts — so a
   // synthetic name already written in is never matched again as a "real" part.
   const keys = [
@@ -110,8 +119,13 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     text(value: string): string {
       if (!re) return value;
       return value.replace(re, (m) => {
-        const out = fullByLower.get(m.toLowerCase()) ?? parts.get(m);
-        if (out === undefined) return m; // a part in another case, e.g. "BO"
+        let out = fullByLower.get(m.toLowerCase());
+        if (out === undefined) {
+          const part = partByLower.get(m.toLowerCase());
+          const acronym = m.length <= 3 && m === m.toUpperCase() && m !== part?.real;
+          out = part && !acronym ? part.fake : undefined;
+        }
+        if (out === undefined) return m;
         replacements++;
         return out;
       });

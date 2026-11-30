@@ -244,13 +244,6 @@ export function registerApiRoutes(
     windowMs: 10 * 60 * 1000,
   });
 
-  // Raw workbook bytes, not multipart: one file per request, nothing else in the body.
-  app.addContentTypeParser(
-    [XLSX_CONTENT_TYPE, 'application/octet-stream'],
-    { parseAs: 'buffer', bodyLimit: XLSX_LIMITS.maxUploadBytes },
-    (_request, body, done) => done(null, body),
-  );
-
   const forkLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.forkMaxPerWindow ?? 5,
     windowMs: 10 * 60 * 1000,
@@ -1570,39 +1563,50 @@ export function registerApiRoutes(
     return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
   }
 
-  app.post('/api/import/xlsx', async (request, reply) => {
-    try {
-      if (!enforceSameOrigin(request, reply)) return;
-      const limit = importLimiter.check(clientIpKey(request));
-      if (!limit.allowed) {
-        reply.header('Retry-After', String(limit.retryAfterSec));
-        return reply.code(429).send({ error: 'Too many imports' });
-      }
-      const query = importQuerySchema.parse(request.query);
-      // D2: a visitor's import is always anonymized. Asking otherwise is refused, not ignored.
-      if (!query.anonymize && !isAdminRequest(request)) {
-        return reply
-          .code(403)
-          .send({ error: 'Only an admin may import without anonymization', code: 'anonymizer_required' });
-      }
-      const plan = importTeamPlanning(readWorkbook(uploadBytes(request)), {
-        anonymize: query.anonymize,
-        targetYear: query.targetYear,
-      });
-      if (query.mode === 'preview') {
-        return reply.code(200).send({ mode: 'preview', report: plan.report });
-      }
-      return await withWriteContext(request, reply, async (ctx) => {
-        // An admin may import real names anywhere, the canonical workspace included: in this
-        // demo real names do not matter (operator, 2026-11-30, answering J8 in §7 of the plan).
-        await db.transaction(async (tx) => {
-          await replaceWorkspaceContents(tx, ctx.workspace.id, plan);
+  // Raw workbook bytes, not multipart: one file per request, nothing else in the body. The
+  // parser lives in this encapsulated scope so only the import route accepts binary bodies of
+  // up to 5 MiB; every other route keeps answering 415 to them (fifth PR #7 review).
+  void app.register(async (scope) => {
+    scope.addContentTypeParser(
+      [XLSX_CONTENT_TYPE, 'application/octet-stream'],
+      { parseAs: 'buffer', bodyLimit: XLSX_LIMITS.maxUploadBytes },
+      (_request, body, done) => done(null, body),
+    );
+
+    scope.post('/api/import/xlsx', async (request, reply) => {
+      try {
+        if (!enforceSameOrigin(request, reply)) return;
+        const limit = importLimiter.check(clientIpKey(request));
+        if (!limit.allowed) {
+          reply.header('Retry-After', String(limit.retryAfterSec));
+          return reply.code(429).send({ error: 'Too many imports' });
+        }
+        const query = importQuerySchema.parse(request.query);
+        // D2: a visitor's import is always anonymized. Asking otherwise is refused, not ignored.
+        if (!query.anonymize && !isAdminRequest(request)) {
+          return reply
+            .code(403)
+            .send({ error: 'Only an admin may import without anonymization', code: 'anonymizer_required' });
+        }
+        const plan = importTeamPlanning(readWorkbook(uploadBytes(request)), {
+          anonymize: query.anonymize,
+          targetYear: query.targetYear,
         });
-        return { status: 200, body: { mode: 'commit', report: plan.report } };
-      });
-    } catch (err) {
-      return handleApiError(err, reply);
-    }
+        if (query.mode === 'preview') {
+          return reply.code(200).send({ mode: 'preview', report: plan.report });
+        }
+        return await withWriteContext(request, reply, async (ctx) => {
+          // An admin may import real names anywhere, the canonical workspace included: in this
+          // demo real names do not matter (operator, 2026-11-30, answering J8 in §7 of the plan).
+          await db.transaction(async (tx) => {
+            await replaceWorkspaceContents(tx, ctx.workspace.id, plan);
+          });
+          return { status: 200, body: { mode: 'commit', report: plan.report } };
+        });
+      } catch (err) {
+        return handleApiError(err, reply);
+      }
+    });
   });
 
   function enforceExportRateLimit(request: FastifyRequest, reply: FastifyReply): boolean {

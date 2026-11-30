@@ -6,6 +6,8 @@ import { buildWorkbookXlsx, EXPORT_MAX_DAYS, ExportTooLargeError, type ExportRec
 import {
   classifyVacationToken,
   coalesceDates,
+  IMPORT_LIMITS,
+  ImportError,
   importTeamPlanning,
   parseMonthDay,
   type ImportPlan,
@@ -435,10 +437,10 @@ describe('hostile workbook shapes (review of PR #7)', () => {
   });
 
   it('costs time in proportion to the cells present, not their coordinates', () => {
-    // A far corner within Excel's limits, plus 3,000 names against 16,000 date columns:
-    // a row × column loop is 48 million lookups; a cell loop is ~19,000.
+    // A far corner within Excel's limits, plus 2,000 names (the people cap) against 16,000
+    // date columns: a row × column loop is 32 million lookups; a cell loop is ~18,000.
     const dates = Array.from({ length: 16000 }, (_, i) => `<c r="${columnLetters(5 + i)}2"><v>${45953 + i}</v></c>`).join('');
-    const people = Array.from({ length: 3000 }, (_, i) => `<row r="${6 + i}">${inl(`A${6 + i}`, `P${i}`)}${inl(`C${6 + i}`, 'Developer')}</row>`).join('');
+    const people = Array.from({ length: IMPORT_LIMITS.maxPeople }, (_, i) => `<row r="${6 + i}">${inl(`A${6 + i}`, `P${i}`)}${inl(`C${6 + i}`, 'Developer')}</row>`).join('');
     const wb = rawWorkbook({
       Vacations: `<row r="2">${dates}</row><row r="5">${inl('A5', 'What/Who')}${inl('B5', 'Team')}${inl('C5', 'Role')}</row>${people}<row r="1048576">${inl('XFD1048576', 'x')}</row>`,
       'Deploy Schedule': `<row r="1">${inl('A1', 'Date')}</row><row r="1048576">${inl('XFD1048576', 'x')}</row>`,
@@ -446,7 +448,7 @@ describe('hostile workbook shapes (review of PR #7)', () => {
     const t0 = performance.now();
     const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
     expect(performance.now() - t0).toBeLessThan(3000);
-    expect(plan.people).toHaveLength(3000);
+    expect(plan.people).toHaveLength(IMPORT_LIMITS.maxPeople);
   }, 60_000);
 
   it('reports impossible dates instead of passing them on to the database', () => {
@@ -559,5 +561,52 @@ describe('fourth review of PR #7: export work is bounded by records, not date sp
       code = e instanceof ExportTooLargeError ? 'export_too_large' : String(e);
     }
     expect(code).toBe('export_too_large');
+  });
+});
+
+describe('fifth review of PR #7: name-count bounds', () => {
+  it('refuses more teams or people than one import may hold, quickly', () => {
+    const teams = Array.from({ length: 100_000 }, (_, i) => `Team${i}`).join('/');
+    const wb = rawWorkbook({ Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P One')}${inl('B6', teams)}${inl('C6', 'Developer')}</row>` });
+    const t0 = performance.now();
+    let caught = '';
+    try {
+      importTeamPlanning(readWorkbook(wb), { anonymize: true });
+    } catch (e) {
+      caught = e instanceof ImportError ? e.code : String(e);
+    }
+    expect(caught).toBe('too_many_teams');
+    expect(performance.now() - t0).toBeLessThan(2000);
+  }, 60_000);
+
+  it('handles the largest allowed import in linear time, anonymizer on', () => {
+    const teams = Array.from({ length: IMPORT_LIMITS.maxTeams - 1 }, (_, i) => `Team${i}`).join('/');
+    const rows = Array.from({ length: IMPORT_LIMITS.maxPeople }, (_, i) =>
+      `<row r="${6 + i}">${inl(`A${6 + i}`, `Given${i} Family${i}`)}${inl(`B${6 + i}`, i === 0 ? teams : `Team${i % 50}`)}${inl(`C${6 + i}`, 'Developer')}${inl(`D${6 + i}`, `Given${(i + 1) % 100} Family${(i + 1) % 100}`)}</row>`,
+    ).join('');
+    const wb = rawWorkbook({ Vacations: `${VAC_HEADER}${rows}` });
+    const t0 = performance.now();
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: true });
+    expect(performance.now() - t0).toBeLessThan(5000);
+    expect(plan.people).toHaveLength(IMPORT_LIMITS.maxPeople);
+    expect(new Set(plan.teams.map((t) => t.shortCode)).size).toBe(plan.teams.length);
+  }, 60_000);
+
+  it('scrubs a lone name part in any case, but leaves short all-caps acronyms', () => {
+    const an = createNameAnonymizer(['Bo Exempel']);
+    const out = an.text('exempel, EXEMPEL and Exempel; BO stays; bo goes');
+    expect(out).not.toMatch(/exempel/i);
+    expect(out).toContain('BO stays');
+    expect(out).not.toMatch(/\bbo goes/);
+  });
+
+  it('reports names that only differ past the stored width as duplicates', () => {
+    const long = 'N'.repeat(130);
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', `${long}a`)}${inl('C6', 'Developer')}</row><row r="7">${inl('A7', `${long}b`)}${inl('C7', 'Developer')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    expect(plan.people).toHaveLength(1);
+    expect(plan.report.warnings).toContainEqual({ code: 'duplicate_person', sheet: 'Vacations', row: 7 });
   });
 });

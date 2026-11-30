@@ -1131,6 +1131,15 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
         payload: { file: 'nope' },
       });
       expect(notXlsx.statusCode).toBe(415);
+      // The workbook body parser belongs to the import route only (fifth PR #7 review): other
+      // routes keep refusing binary bodies instead of buffering up to 5 MiB of them.
+      const binaryElsewhere = await xApp.inject({
+        method: 'POST',
+        url: '/api/deploy-slots/rotation/preview',
+        headers: { 'content-type': 'application/octet-stream' },
+        payload: Buffer.alloc(1024),
+      });
+      expect(binaryElsewhere.statusCode).toBe(415);
       const crossOrigin = await xApp.inject({
         method: 'POST',
         url: '/api/import/xlsx',
