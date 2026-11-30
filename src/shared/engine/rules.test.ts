@@ -180,6 +180,20 @@ describe('deploy_lead_missing_or_absent (R4.3, F5)', () => {
     });
   });
 
+  it('judges the lead on frozen and no-deploy weeks too (operator 2026-11-30: dev/test still ships)', () => {
+    const b = platformTeam();
+    b.absence('lead', '2026-12-22', '2026-12-22', 'confirmed');
+    b.slot('2026-12-22', 'freeze', 'plat', 'lead');
+    b.slot('2026-12-15', 'no_deploy', 'plat', null);
+    const f = only(run(b).findings, 'deploy_lead_missing_or_absent');
+    expect(f.map((x) => [x.date, x.details.status, x.details.problems])).toEqual([
+      ['2026-12-15', 'no_deploy', ['unassigned']],
+      ['2026-12-22', 'freeze', ['lead_unavailable']],
+    ]);
+    // Capacity and collisions still judge shipping slots only.
+    expect(only(run(b).findings, 'deploy_team_low_capacity')).toEqual([]);
+  });
+
   it('errors on an inactive lead, and stays quiet for an available one', () => {
     const b = platformTeam();
     b.person('left', 'Developer', [['plat', 1]], { active: false });

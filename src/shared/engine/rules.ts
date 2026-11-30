@@ -255,8 +255,12 @@ export function roleFloorBreaches(
   return out;
 }
 
+/**
+ * Judged on every weekly slot, shipping to prod or not: dev and test deploys go out every week,
+ * so the lead is needed then too (operator, 2026-11-30; I11 in §6 of the plan). Capacity and
+ * collision rules still judge shipping slots only.
+ */
 export function deployLeadProblems(index: CapacityIndex, slot: DeploySlot): Finding[] {
-  if (!isActiveDeploy(slot)) return [];
   const problems: LeadProblem[] = [];
   let coverage: LeadCoverage | null = null;
   let severity: Severity = 'warning';
@@ -403,7 +407,7 @@ export function reminderFinding(
 
 /**
  * Runs every rule. Capacity, role-floor and collision rules cover deploys and days in
- * `from..to`. The lead rule covers active deploys in `today..today+horizonDays` that also fall
+ * `from..to`. The lead rule covers every slot in `today..today+horizonDays` that also falls
  * in `from..to` (R4.3: the upcoming planning horizon). Reminders are judged on `today` alone,
  * whatever the range, because they are "act now" banners.
  */

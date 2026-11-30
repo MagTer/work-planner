@@ -14,7 +14,8 @@ import type { DeploySlot, DeployStatus, Team } from '../types.js';
 
 export const DEFAULT_DEPLOYS_PER_TEAM = 4;
 
-/** Statuses that ship and so need a lead team, a lead and capacity. */
+/** Statuses that ship to prod: judged for team capacity and event collisions. Every slot, these
+ * or not, has a lead team and a lead (I10, I11 in §6 of the plan). */
 export const ACTIVE_DEPLOY_STATUSES: ReadonlySet<DeployStatus> = new Set([
   'deploy',
   'bugfix_only',
