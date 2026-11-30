@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import type {
   AbsenceStatus,
@@ -10,6 +10,7 @@ import type {
   WorkspaceSnapshot,
 } from '../shared/index.js';
 import type { AppDatabase } from './db/client.js';
+import { WORKSPACE_SYNC_LOCK_ID } from './db/migrate.js';
 import {
   absences,
   deploySlots,
@@ -38,9 +39,18 @@ export interface ForkResult {
 }
 
 const SANDBOX_SLUG_PATTERN = /^sbx_[0-9a-f]{24}$/;
+const LAST_ACCESSED_TOUCH_INTERVAL_MS = 60 * 1000;
 
 export function isValidSandboxSlug(slug: string | undefined): slug is string {
   return typeof slug === 'string' && SANDBOX_SLUG_PATTERN.test(slug);
+}
+
+function mustMapId(idMap: Map<string, string>, oldId: string, label: string): string {
+  const mapped = idMap.get(oldId);
+  if (!mapped) {
+    throw new Error(`Missing mapped ID for ${label} (${oldId}) during sandbox fork`);
+  }
+  return mapped;
 }
 
 export async function getCanonicalWorkspace(db: AppDatabase): Promise<WorkspaceRecord> {
@@ -89,6 +99,7 @@ export async function findActiveSandbox(
       name: workspaces.name,
       isCanonical: workspaces.isCanonical,
       expiresAt: workspaces.expiresAt,
+      lastAccessedAt: workspaces.lastAccessedAt,
     })
     .from(workspaces)
     .where(
@@ -103,12 +114,20 @@ export async function findActiveSandbox(
   const found = rows[0];
   if (!found) return null;
 
-  await db
-    .update(workspaces)
-    .set({ lastAccessedAt: now })
-    .where(eq(workspaces.id, found.id));
+  if (now.getTime() - found.lastAccessedAt.getTime() >= LAST_ACCESSED_TOUCH_INTERVAL_MS) {
+    await db
+      .update(workspaces)
+      .set({ lastAccessedAt: now })
+      .where(eq(workspaces.id, found.id));
+  }
 
-  return found;
+  return {
+    id: found.id,
+    slug: found.slug,
+    name: found.name,
+    isCanonical: found.isCanonical,
+    expiresAt: found.expiresAt,
+  };
 }
 
 export async function resolveReadWorkspace(
@@ -140,11 +159,11 @@ export async function forkCanonicalWorkspace(
   const now = options.now ?? new Date();
   const expiresAt = new Date(now.getTime() + options.ttlMs);
 
-  // Ensure canonical exists before opening the fork transaction.
   await ensureCanonicalWorkspace(db);
 
   return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(738291402)`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${WORKSPACE_SYNC_LOCK_ID})`);
+
     // 1. Prune expired sandboxes.
     await tx
       .delete(workspaces)
@@ -152,12 +171,16 @@ export async function forkCanonicalWorkspace(
         and(eq(workspaces.isCanonical, false), lte(workspaces.expiresAt, now)),
       );
 
-    // 2. Enforce maxActive cap via LRU eviction.
+    // 2. Enforce maxActive cap via deterministic LRU eviction.
     const activeSandboxes = await tx
       .select({ id: workspaces.id })
       .from(workspaces)
       .where(eq(workspaces.isCanonical, false))
-      .orderBy(asc(workspaces.lastAccessedAt));
+      .orderBy(
+        asc(workspaces.lastAccessedAt),
+        asc(workspaces.createdAt),
+        asc(workspaces.id),
+      );
 
     const excess = activeSandboxes.length - options.maxActive + 1;
     if (excess > 0) {
@@ -175,10 +198,12 @@ export async function forkCanonicalWorkspace(
       .limit(1);
     if (!canonical) throw new Error('Canonical workspace not found during fork');
 
+    const newWorkspaceId = randomUUID();
     const slug = `sbx_${randomBytes(12).toString('hex')}`;
     const [created] = await tx
       .insert(workspaces)
       .values({
+        id: newWorkspaceId,
         slug,
         name: `${canonical.name} (Sandbox)`,
         isCanonical: false,
@@ -199,7 +224,7 @@ export async function forkCanonicalWorkspace(
     const idMap = new Map<string, string>();
     idMap.set(canonical.id, created.id);
 
-    // 4. Clone holiday_calendars + holiday_entries
+    // 4. Clone holiday_calendars + holiday_entries using pre-generated UUIDs.
     const srcCalendars = await tx
       .select()
       .from(holidayCalendars)
@@ -207,22 +232,17 @@ export async function forkCanonicalWorkspace(
 
     const srcCalendarIds = srcCalendars.map((c) => c.id);
     if (srcCalendars.length > 0) {
-      const insertedCals = await tx
-        .insert(holidayCalendars)
-        .values(
-          srcCalendars.map((c) => ({
-            workspaceId: created.id,
-            code: c.code,
-            name: c.name,
-          })),
-        )
-        .returning({ id: holidayCalendars.id, code: holidayCalendars.code });
-
-      const newCalByCode = new Map(insertedCals.map((c) => [c.code, c.id]));
-      for (const src of srcCalendars) {
-        const mapped = newCalByCode.get(src.code);
-        if (mapped) idMap.set(src.id, mapped);
-      }
+      const calendarValues = srcCalendars.map((c) => {
+        const newId = randomUUID();
+        idMap.set(c.id, newId);
+        return {
+          id: newId,
+          workspaceId: created.id,
+          code: c.code,
+          name: c.name,
+        };
+      });
+      await tx.insert(holidayCalendars).values(calendarValues);
 
       const srcEntries = await tx
         .select()
@@ -230,24 +250,19 @@ export async function forkCanonicalWorkspace(
         .where(inArray(holidayEntries.calendarId, srcCalendarIds));
 
       if (srcEntries.length > 0) {
-        const insertedEntries = await tx
-          .insert(holidayEntries)
-          .values(
-            srcEntries.map((e) => ({
-              calendarId: idMap.get(e.calendarId)!,
-              startDate: e.startDate,
-              endDate: e.endDate,
-              name: e.name,
-              kind: e.kind,
-            })),
-          )
-          .returning({ id: holidayEntries.id });
-
-        for (let i = 0; i < srcEntries.length; i++) {
-          const src = srcEntries[i];
-          const dst = insertedEntries[i];
-          if (src && dst) idMap.set(src.id, dst.id);
-        }
+        const entryValues = srcEntries.map((e) => {
+          const newId = randomUUID();
+          idMap.set(e.id, newId);
+          return {
+            id: newId,
+            calendarId: mustMapId(idMap, e.calendarId, 'calendar'),
+            startDate: e.startDate,
+            endDate: e.endDate,
+            name: e.name,
+            kind: e.kind,
+          };
+        });
+        await tx.insert(holidayEntries).values(entryValues);
       }
     }
 
@@ -258,26 +273,21 @@ export async function forkCanonicalWorkspace(
       .where(eq(teams.workspaceId, canonical.id));
 
     if (srcTeams.length > 0) {
-      const insertedTeams = await tx
-        .insert(teams)
-        .values(
-          srcTeams.map((t) => ({
-            workspaceId: created.id,
-            name: t.name,
-            shortCode: t.shortCode,
-            color: t.color,
-            participatesInDeployRotation: t.participatesInDeployRotation,
-            rotationOrder: t.rotationOrder,
-            minDevsOnDeploy: t.minDevsOnDeploy,
-          })),
-        )
-        .returning({ id: teams.id });
-
-      for (let i = 0; i < srcTeams.length; i++) {
-        const src = srcTeams[i];
-        const dst = insertedTeams[i];
-        if (src && dst) idMap.set(src.id, dst.id);
-      }
+      const teamValues = srcTeams.map((t) => {
+        const newId = randomUUID();
+        idMap.set(t.id, newId);
+        return {
+          id: newId,
+          workspaceId: created.id,
+          name: t.name,
+          shortCode: t.shortCode,
+          color: t.color,
+          participatesInDeployRotation: t.participatesInDeployRotation,
+          rotationOrder: t.rotationOrder,
+          minDevsOnDeploy: t.minDevsOnDeploy,
+        };
+      });
+      await tx.insert(teams).values(teamValues);
     }
 
     // 6. Clone people, person_teams, absences
@@ -288,25 +298,20 @@ export async function forkCanonicalWorkspace(
 
     const srcPersonIds = srcPeople.map((p) => p.id);
     if (srcPeople.length > 0) {
-      const insertedPeople = await tx
-        .insert(people)
-        .values(
-          srcPeople.map((p) => ({
-            workspaceId: created.id,
-            displayName: p.displayName,
-            role: p.role,
-            managerName: p.managerName,
-            calendarId: idMap.get(p.calendarId)!,
-            active: p.active,
-          })),
-        )
-        .returning({ id: people.id });
-
-      for (let i = 0; i < srcPeople.length; i++) {
-        const src = srcPeople[i];
-        const dst = insertedPeople[i];
-        if (src && dst) idMap.set(src.id, dst.id);
-      }
+      const peopleValues = srcPeople.map((p) => {
+        const newId = randomUUID();
+        idMap.set(p.id, newId);
+        return {
+          id: newId,
+          workspaceId: created.id,
+          displayName: p.displayName,
+          role: p.role,
+          managerName: p.managerName,
+          calendarId: mustMapId(idMap, p.calendarId, 'person calendar'),
+          active: p.active,
+        };
+      });
+      await tx.insert(people).values(peopleValues);
 
       const srcMemberships = await tx
         .select()
@@ -316,8 +321,8 @@ export async function forkCanonicalWorkspace(
       if (srcMemberships.length > 0) {
         await tx.insert(personTeams).values(
           srcMemberships.map((m) => ({
-            personId: idMap.get(m.personId)!,
-            teamId: idMap.get(m.teamId)!,
+            personId: mustMapId(idMap, m.personId, 'membership person'),
+            teamId: mustMapId(idMap, m.teamId, 'membership team'),
             weight: m.weight,
           })),
         );
@@ -329,24 +334,19 @@ export async function forkCanonicalWorkspace(
         .where(inArray(absences.personId, srcPersonIds));
 
       if (srcAbsences.length > 0) {
-        const insertedAbsences = await tx
-          .insert(absences)
-          .values(
-            srcAbsences.map((a) => ({
-              personId: idMap.get(a.personId)!,
-              startDate: a.startDate,
-              endDate: a.endDate,
-              status: a.status,
-              note: a.note,
-            })),
-          )
-          .returning({ id: absences.id });
-
-        for (let i = 0; i < srcAbsences.length; i++) {
-          const src = srcAbsences[i];
-          const dst = insertedAbsences[i];
-          if (src && dst) idMap.set(src.id, dst.id);
-        }
+        const absenceValues = srcAbsences.map((a) => {
+          const newId = randomUUID();
+          idMap.set(a.id, newId);
+          return {
+            id: newId,
+            personId: mustMapId(idMap, a.personId, 'absence person'),
+            startDate: a.startDate,
+            endDate: a.endDate,
+            status: a.status,
+            note: a.note,
+          };
+        });
+        await tx.insert(absences).values(absenceValues);
       }
     }
 
@@ -357,23 +357,18 @@ export async function forkCanonicalWorkspace(
       .where(eq(roleCapacityRules.workspaceId, canonical.id));
 
     if (srcRules.length > 0) {
-      const insertedRules = await tx
-        .insert(roleCapacityRules)
-        .values(
-          srcRules.map((r) => ({
-            workspaceId: created.id,
-            role: r.role,
-            minAvailableWeekdays: r.minAvailableWeekdays,
-            minAvailableDeployDays: r.minAvailableDeployDays,
-          })),
-        )
-        .returning({ id: roleCapacityRules.id });
-
-      for (let i = 0; i < srcRules.length; i++) {
-        const src = srcRules[i];
-        const dst = insertedRules[i];
-        if (src && dst) idMap.set(src.id, dst.id);
-      }
+      const ruleValues = srcRules.map((r) => {
+        const newId = randomUUID();
+        idMap.set(r.id, newId);
+        return {
+          id: newId,
+          workspaceId: created.id,
+          role: r.role,
+          minAvailableWeekdays: r.minAvailableWeekdays,
+          minAvailableDeployDays: r.minAvailableDeployDays,
+        };
+      });
+      await tx.insert(roleCapacityRules).values(ruleValues);
     }
 
     // 8. Clone deploy_slots
@@ -383,25 +378,24 @@ export async function forkCanonicalWorkspace(
       .where(eq(deploySlots.workspaceId, canonical.id));
 
     if (srcSlots.length > 0) {
-      const insertedSlots = await tx
-        .insert(deploySlots)
-        .values(
-          srcSlots.map((s) => ({
-            workspaceId: created.id,
-            deployDate: s.deployDate,
-            status: s.status,
-            leadTeamId: s.leadTeamId ? (idMap.get(s.leadTeamId) ?? null) : null,
-            leadPersonId: s.leadPersonId ? (idMap.get(s.leadPersonId) ?? null) : null,
-            comment: s.comment,
-          })),
-        )
-        .returning({ id: deploySlots.id });
-
-      for (let i = 0; i < srcSlots.length; i++) {
-        const src = srcSlots[i];
-        const dst = insertedSlots[i];
-        if (src && dst) idMap.set(src.id, dst.id);
-      }
+      const slotValues = srcSlots.map((s) => {
+        const newId = randomUUID();
+        idMap.set(s.id, newId);
+        return {
+          id: newId,
+          workspaceId: created.id,
+          deployDate: s.deployDate,
+          status: s.status,
+          leadTeamId: s.leadTeamId
+            ? mustMapId(idMap, s.leadTeamId, 'deploy lead team')
+            : null,
+          leadPersonId: s.leadPersonId
+            ? mustMapId(idMap, s.leadPersonId, 'deploy lead person')
+            : null,
+          comment: s.comment,
+        };
+      });
+      await tx.insert(deploySlots).values(slotValues);
     }
 
     // 9. Clone planning_items
@@ -411,31 +405,26 @@ export async function forkCanonicalWorkspace(
       .where(eq(planningItems.workspaceId, canonical.id));
 
     if (srcItems.length > 0) {
-      const insertedItems = await tx
-        .insert(planningItems)
-        .values(
-          srcItems.map((item) => ({
-            workspaceId: created.id,
-            stream: item.stream,
-            processArea: item.processArea,
-            title: item.title,
-            startDate: item.startDate,
-            endDate: item.endDate,
-            reminderDate: item.reminderDate,
-            deadlineDate: item.deadlineDate,
-            isTentative: item.isTentative,
-            ownerRole: item.ownerRole,
-            recurrenceRule: item.recurrenceRule,
-            notes: item.notes,
-          })),
-        )
-        .returning({ id: planningItems.id });
-
-      for (let i = 0; i < srcItems.length; i++) {
-        const src = srcItems[i];
-        const dst = insertedItems[i];
-        if (src && dst) idMap.set(src.id, dst.id);
-      }
+      const itemValues = srcItems.map((item) => {
+        const newId = randomUUID();
+        idMap.set(item.id, newId);
+        return {
+          id: newId,
+          workspaceId: created.id,
+          stream: item.stream,
+          processArea: item.processArea,
+          title: item.title,
+          startDate: item.startDate,
+          endDate: item.endDate,
+          reminderDate: item.reminderDate,
+          deadlineDate: item.deadlineDate,
+          isTentative: item.isTentative,
+          ownerRole: item.ownerRole,
+          recurrenceRule: item.recurrenceRule,
+          notes: item.notes,
+        };
+      });
+      await tx.insert(planningItems).values(itemValues);
     }
 
     return { workspace: created, idMap };

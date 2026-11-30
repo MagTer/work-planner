@@ -18,17 +18,15 @@ export function verifyAdminPassword(
   return timingSafeEqual(sha256(candidate), sha256(configuredPassword));
 }
 
+// Always requires configuredPassword and mixes it into key derivation so
+// rotating or removing WORKPLANNER_ADMIN_PASSWORD immediately revokes sessions.
 function deriveSigningKey(
   configuredPassword: string | undefined,
   sessionSecret: string | undefined,
 ): Buffer | null {
-  if (sessionSecret && sessionSecret.length >= 16) {
-    return sha256(`wp-admin-signing:${sessionSecret}`);
-  }
-  if (configuredPassword && configuredPassword.length > 0) {
-    return sha256(`wp-admin-signing:${configuredPassword}`);
-  }
-  return null;
+  if (!configuredPassword || configuredPassword.length === 0) return null;
+  const salt = sessionSecret && sessionSecret.length >= 16 ? sessionSecret : '';
+  return sha256(`wp-admin-signing:${salt}:${configuredPassword}`);
 }
 
 export function createAdminSessionToken(
@@ -84,6 +82,32 @@ export function shouldUseSecureCookie(
   return request.protocol === 'https';
 }
 
+export function isSameOriginRequest(
+  request: Pick<FastifyRequest, 'headers'>,
+): boolean {
+  const secFetchSite = request.headers['sec-fetch-site'];
+  if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
+    return false;
+  }
+  const origin = request.headers.origin;
+  if (!origin) return true;
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const forwardedHost = request.headers['x-forwarded-host'];
+  const expectedHost = (
+    (typeof forwardedHost === 'string'
+      ? forwardedHost.split(',')[0]?.trim()
+      : undefined) ||
+    request.headers.host ||
+    ''
+  ).toLowerCase();
+  return expectedHost.length > 0 && originHost === expectedHost;
+}
+
 export class SlidingWindowRateLimiter {
   private readonly hits = new Map<string, number[]>();
   private readonly maxRequests: number;
@@ -111,7 +135,6 @@ export class SlidingWindowRateLimiter {
     recent.push(nowMs);
     this.hits.set(key, recent);
 
-    // Prevent unbounded memory growth under IP-spray attacks.
     if (this.hits.size > this.maxKeys) {
       for (const [k, timestamps] of this.hits) {
         if (timestamps.every((ts) => ts <= cutoff)) {

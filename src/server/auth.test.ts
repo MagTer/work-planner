@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createAdminSessionToken,
+  isSameOriginRequest,
   SlidingWindowRateLimiter,
   verifyAdminPassword,
   verifyAdminSessionToken,
@@ -14,7 +15,7 @@ describe('admin auth helpers', () => {
     expect(verifyAdminPassword('secret-pass', 'secret-pass')).toBe(true);
   });
 
-  it('signs and verifies admin tokens with expiry and tamper checks', () => {
+  it('signs and verifies admin tokens with expiry, tamper, and password-rotation checks', () => {
     const now = 1_700_000_000_000;
     const token = createAdminSessionToken('admin-pass', undefined, now);
     expect(token).toBeTruthy();
@@ -32,6 +33,58 @@ describe('admin auth helpers', () => {
         undefined,
         now + 12 * 60 * 60 * 1000 + 1,
       ),
+    ).toBe(false);
+
+    // Even when a dedicated sessionSecret is configured, rotating or removing
+    // ADMIN_PASSWORD invalidates existing tokens immediately.
+    const withSecret = createAdminSessionToken('admin-pass', 'explicit-secret', now);
+    expect(withSecret).toBeTruthy();
+    expect(
+      verifyAdminSessionToken(withSecret!, 'admin-pass', 'explicit-secret', now + 1000),
+    ).toBe(true);
+    expect(
+      verifyAdminSessionToken(withSecret!, 'rotated-pass', 'explicit-secret', now + 1000),
+    ).toBe(false);
+    expect(
+      verifyAdminSessionToken(withSecret!, undefined, 'explicit-secret', now + 1000),
+    ).toBe(false);
+    expect(createAdminSessionToken(undefined, 'explicit-secret', now)).toBeNull();
+  });
+
+  it('checks same-origin Origin / Sec-Fetch-Site headers for CSRF protection', () => {
+    expect(isSameOriginRequest({ headers: { host: 'plan.ternstrom.net' } })).toBe(true);
+    expect(
+      isSameOriginRequest({
+        headers: {
+          host: 'plan.ternstrom.net',
+          origin: 'https://plan.ternstrom.net',
+          'sec-fetch-site': 'same-origin',
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isSameOriginRequest({
+        headers: {
+          host: 'plan.ternstrom.net',
+          origin: 'https://evil.example.com',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest({
+        headers: {
+          host: 'plan.ternstrom.net',
+          'sec-fetch-site': 'cross-site',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest({
+        headers: {
+          host: 'plan.ternstrom.net',
+          origin: 'null',
+        },
+      }),
     ).toBe(false);
   });
 

@@ -3,8 +3,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Sql } from 'postgres';
 
-// Stable 32-bit advisory lock ID dedicated to work-planner schema migrations.
-const MIGRATION_ADVISORY_LOCK_ID = 738291401;
+// Stable 32-bit advisory lock IDs dedicated to work-planner.
+export const MIGRATION_ADVISORY_LOCK_ID = 738291401;
+export const WORKSPACE_SYNC_LOCK_ID = 738291402;
 
 function resolveMigrationsDir(override?: string): string {
   if (override) return override;
@@ -24,8 +25,6 @@ export async function runMigrations(
 
   const appliedNow: string[] = [];
 
-  // Use a single reserved connection so pg_advisory_lock and pg_advisory_unlock
-  // always execute on the exact same PostgreSQL session.
   const conn = await sql.reserve();
   try {
     await conn`SELECT pg_advisory_lock(${MIGRATION_ADVISORY_LOCK_ID})`;
@@ -51,13 +50,21 @@ export async function runMigrations(
           await conn`INSERT INTO _work_planner_migrations (name) VALUES (${file})`;
           await conn`COMMIT`;
         } catch (err) {
-          await conn`ROLLBACK`;
+          try {
+            await conn`ROLLBACK`;
+          } catch {
+            // Preserve the original migration error if the connection dropped.
+          }
           throw err;
         }
         appliedNow.push(file);
       }
     } finally {
-      await conn`SELECT pg_advisory_unlock(${MIGRATION_ADVISORY_LOCK_ID})`;
+      try {
+        await conn`SELECT pg_advisory_unlock(${MIGRATION_ADVISORY_LOCK_ID})`;
+      } catch {
+        // PostgreSQL releases session advisory locks when the connection closes.
+      }
     }
   } finally {
     conn.release();

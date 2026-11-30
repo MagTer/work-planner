@@ -24,6 +24,7 @@ import {
 import {
   ADMIN_COOKIE_NAME,
   createAdminSessionToken,
+  isSameOriginRequest,
   SANDBOX_COOKIE_NAME,
   shouldUseSecureCookie,
   SlidingWindowRateLimiter,
@@ -111,6 +112,10 @@ function hasDuplicateTeamIds(items: Array<{ teamId: string }>): boolean {
   return false;
 }
 
+function hasDefinedKeys(obj: Record<string, unknown>): boolean {
+  return Object.values(obj).some((v) => v !== undefined);
+}
+
 function getPgErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== 'object') return undefined;
   const direct = (err as { code?: unknown }).code;
@@ -176,6 +181,35 @@ export function registerApiRoutes(
     return request.ip || 'unknown';
   }
 
+  function adminCookieOptions(request: FastifyRequest) {
+    return {
+      httpOnly: true,
+      sameSite: 'strict' as const,
+      secure: shouldUseSecureCookie(request, options.nodeEnv),
+      path: '/',
+    };
+  }
+
+  function sandboxCookieOptions(request: FastifyRequest) {
+    return {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: shouldUseSecureCookie(request, options.nodeEnv),
+      path: '/',
+    };
+  }
+
+  function enforceSameOrigin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): boolean {
+    if (!isSameOriginRequest(request)) {
+      reply.code(403).send({ error: 'Cross-origin request rejected' });
+      return false;
+    }
+    return true;
+  }
+
   function enforceWriteRateLimit(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -193,12 +227,12 @@ export function registerApiRoutes(
     request: FastifyRequest,
     reply: FastifyReply,
   ): Promise<WriteContext | null> {
+    if (!enforceSameOrigin(request, reply)) return null;
     if (!enforceWriteRateLimit(request, reply)) return null;
 
     const isAdmin = isAdminRequest(request);
     const sandboxSlug = request.cookies[SANDBOX_COOKIE_NAME];
 
-    // If caller currently has a valid active sandbox cookie, write to that sandbox.
     const existingSandbox = await findActiveSandbox(db, sandboxSlug);
     if (existingSandbox) {
       return {
@@ -209,7 +243,6 @@ export function registerApiRoutes(
       };
     }
 
-    // Admin without an active sandbox edits the canonical workspace directly.
     if (isAdmin) {
       const canonical = await getCanonicalWorkspace(db);
       return {
@@ -220,17 +253,13 @@ export function registerApiRoutes(
       };
     }
 
-    // Regular visitor on first write: transparently fork canonical into an ephemeral sandbox.
     const forked = await forkCanonicalWorkspace(db, {
       ttlMs: options.sandboxTtlMs,
       maxActive: options.sandboxMaxActive,
     });
 
     reply.setCookie(SANDBOX_COOKIE_NAME, forked.workspace.slug, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: shouldUseSecureCookie(request, options.nodeEnv),
-      path: '/',
+      ...sandboxCookieOptions(request),
       maxAge: Math.floor(options.sandboxTtlMs / 1000),
     });
     reply.header('X-Sandbox-Forked', 'true');
@@ -255,6 +284,7 @@ export function registerApiRoutes(
   });
 
   app.post('/api/admin/login', async (request, reply) => {
+    if (!enforceSameOrigin(request, reply)) return;
     const limit = loginLimiter.check(clientIpKey(request));
     if (!limit.allowed) {
       reply.header('Retry-After', String(limit.retryAfterSec));
@@ -280,10 +310,7 @@ export function registerApiRoutes(
       }
 
       reply.setCookie(ADMIN_COOKIE_NAME, token, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: shouldUseSecureCookie(request, options.nodeEnv),
-        path: '/',
+        ...adminCookieOptions(request),
         maxAge: 12 * 60 * 60,
       });
 
@@ -298,7 +325,8 @@ export function registerApiRoutes(
   });
 
   app.post('/api/admin/logout', async (request, reply) => {
-    reply.clearCookie(ADMIN_COOKIE_NAME, { path: '/' });
+    if (!enforceSameOrigin(request, reply)) return;
+    reply.clearCookie(ADMIN_COOKIE_NAME, adminCookieOptions(request));
     const workspace = await resolveReadWorkspace(
       db,
       request.cookies[SANDBOX_COOKIE_NAME],
@@ -307,21 +335,28 @@ export function registerApiRoutes(
   });
 
   app.post('/api/admin/reset-canonical', async (request, reply) => {
+    if (!enforceSameOrigin(request, reply)) return;
     if (!isAdminRequest(request)) {
       return reply.code(403).send({ error: 'Admin session required' });
     }
     if (!enforceWriteRateLimit(request, reply)) return;
 
-    await resetCanonicalWorkspace(db);
-    reply.clearCookie(SANDBOX_COOKIE_NAME, { path: '/' });
-    const canonical = await getCanonicalWorkspace(db);
-    return reply.code(200).send(buildSessionInfo(canonical, true));
+    try {
+      await deleteSandboxBySlug(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      await resetCanonicalWorkspace(db);
+      reply.clearCookie(SANDBOX_COOKIE_NAME, sandboxCookieOptions(request));
+      const canonical = await getCanonicalWorkspace(db);
+      return reply.code(200).send(buildSessionInfo(canonical, true));
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
   });
 
   app.post('/api/sandbox/reset', async (request, reply) => {
+    if (!enforceSameOrigin(request, reply)) return;
     if (!enforceWriteRateLimit(request, reply)) return;
     await deleteSandboxBySlug(db, request.cookies[SANDBOX_COOKIE_NAME]);
-    reply.clearCookie(SANDBOX_COOKIE_NAME, { path: '/' });
+    reply.clearCookie(SANDBOX_COOKIE_NAME, sandboxCookieOptions(request));
     const canonical = await getCanonicalWorkspace(db);
     return reply.code(200).send(buildSessionInfo(canonical, isAdminRequest(request)));
   });
@@ -380,6 +415,9 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = updateTeamSchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
       const ctx = await resolveWriteContext(request, reply);
       if (!ctx) return;
 
@@ -473,7 +511,6 @@ export function registerApiRoutes(
         weight: t.weight,
       }));
 
-      // Verify calendar belongs to current workspace
       const [cal] = await db
         .select({ id: holidayCalendars.id })
         .from(holidayCalendars)
@@ -488,7 +525,6 @@ export function registerApiRoutes(
         return reply.code(400).send({ error: 'Invalid calendarId for workspace' });
       }
 
-      // Verify all referenced teams belong to current workspace
       if (remappedTeams.length > 0) {
         const teamIds = remappedTeams.map((t) => t.teamId);
         const foundTeams = await db
@@ -540,6 +576,9 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = updatePersonSchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
       if (body.teams && hasDuplicateTeamIds(body.teams)) {
         return reply.code(400).send({ error: 'Duplicate teamId in teams list' });
       }
@@ -627,11 +666,10 @@ export function registerApiRoutes(
           }
           teamList = remappedTeams;
         } else {
-          const current = await tx
+          teamList = await tx
             .select({ teamId: personTeams.teamId, weight: personTeams.weight })
             .from(personTeams)
             .where(eq(personTeams.personId, targetId));
-          teamList = current;
         }
 
         return { ...personRow, teams: teamList };
@@ -780,6 +818,9 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = updateHolidayEntrySchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
       const ctx = await resolveWriteContext(request, reply);
       if (!ctx) return;
 
@@ -931,6 +972,9 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = updateAbsenceSchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
       const ctx = await resolveWriteContext(request, reply);
       if (!ctx) return;
 
@@ -1150,6 +1194,9 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = updateDeploySlotSchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
       const ctx = await resolveWriteContext(request, reply);
       if (!ctx) return;
 
@@ -1299,6 +1346,9 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = updatePlanningItemSchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
       const ctx = await resolveWriteContext(request, reply);
       if (!ctx) return;
 

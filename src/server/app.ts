@@ -17,6 +17,7 @@ export interface BuildAppOptions {
   nodeEnv?: string;
   adminPassword?: string;
   sessionSecret?: string;
+  trustProxy?: boolean | string | string[];
   sandboxTtlMs?: number;
   sandboxMaxActive?: number;
   rateLimits?: {
@@ -57,7 +58,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         ? loggerOption
         : { level: loggerOption.level, redact: [...loggerOption.redact] },
     bodyLimit: 5 * 1024 * 1024,
-    trustProxy: true,
+    trustProxy: options.trustProxy ?? false,
   });
 
   app.register(fastifyCookie);

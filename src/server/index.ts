@@ -22,6 +22,13 @@ if (config.DATABASE_URL) {
   }
 }
 
+const trustProxyOption =
+  config.TRUST_PROXY === 'false' || config.TRUST_PROXY === ''
+    ? false
+    : config.TRUST_PROXY === 'true'
+      ? true
+      : config.TRUST_PROXY;
+
 const app = buildApp({
   logger: {
     level: config.LOG_LEVEL,
@@ -32,6 +39,7 @@ const app = buildApp({
   nodeEnv: config.NODE_ENV,
   adminPassword: config.WORKPLANNER_ADMIN_PASSWORD,
   sessionSecret: config.WORKPLANNER_SESSION_SECRET,
+  trustProxy: trustProxyOption,
   sandboxTtlMs: config.SANDBOX_TTL_HOURS * 60 * 60 * 1000,
   sandboxMaxActive: config.SANDBOX_MAX_ACTIVE,
 });

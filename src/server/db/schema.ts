@@ -31,6 +31,9 @@ export const workspaces = pgTable(
   },
   (t) => [
     uniqueIndex('workspaces_slug_uidx').on(t.slug),
+    uniqueIndex('workspaces_canonical_uidx')
+      .on(t.isCanonical)
+      .where(sql`${t.isCanonical} = true`),
     index('workspaces_expires_at_idx').on(t.expiresAt),
     index('workspaces_last_accessed_idx').on(t.lastAccessedAt),
   ],
@@ -71,6 +74,10 @@ export const holidayEntries = pgTable(
       t.endDate,
     ),
     check('holiday_entries_date_range_chk', sql`${t.endDate} >= ${t.startDate}`),
+    check(
+      'holiday_entries_kind_chk',
+      sql`${t.kind} IN ('public_holiday', 'school_break', 'company_bridge')`,
+    ),
   ],
 );
 
@@ -147,6 +154,10 @@ export const absences = pgTable(
   (t) => [
     index('absences_person_dates_idx').on(t.personId, t.startDate, t.endDate),
     check('absences_date_range_chk', sql`${t.endDate} >= ${t.startDate}`),
+    check(
+      'absences_status_chk',
+      sql`${t.status} IN ('confirmed', 'preliminary', 'half_day', 'parental_leave', 'other_leave')`,
+    ),
   ],
 );
 
@@ -189,6 +200,10 @@ export const deploySlots = pgTable(
   (t) => [
     uniqueIndex('deploy_slots_ws_date_uidx').on(t.workspaceId, t.deployDate),
     index('deploy_slots_ws_idx').on(t.workspaceId),
+    check(
+      'deploy_slots_status_chk',
+      sql`${t.status} IN ('deploy', 'no_deploy', 'bugfix_only', 'freeze')`,
+    ),
   ],
 );
 
@@ -218,5 +233,13 @@ export const planningItems = pgTable(
       t.endDate,
     ),
     check('planning_items_date_range_chk', sql`${t.endDate} >= ${t.startDate}`),
+    check(
+      'planning_items_stream_chk',
+      sql`${t.stream} IN ('demo', 'impacting_event', 'hr', 'ceremony', 'freeze_window', 'release')`,
+    ),
+    check(
+      'planning_items_process_area_chk',
+      sql`${t.processArea} IS NULL OR ${t.processArea} IN ('HR', 'WEB', 'EXTERNAL', 'HOLIDAY')`,
+    ),
   ],
 );

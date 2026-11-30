@@ -50,9 +50,13 @@ describe.skipIf(!DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', 
     expect(secondA).toEqual([]);
     expect(secondB).toEqual([]);
 
-    const canonicalId = await ensureCanonicalWorkspace(dbHandle.db);
+    const [canonicalA, canonicalB] = await Promise.all([
+      ensureCanonicalWorkspace(dbHandle.db),
+      ensureCanonicalWorkspace(dbHandle.db),
+    ]);
+    expect(canonicalB).toBe(canonicalA);
     const sameCanonicalId = await ensureCanonicalWorkspace(dbHandle.db);
-    expect(sameCanonicalId).toBe(canonicalId);
+    expect(sameCanonicalId).toBe(canonicalA);
 
     app = buildApp({
       logger: false,
@@ -540,5 +544,153 @@ describe.skipIf(!DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', 
       payload: { password: ADMIN_PASS },
     });
     expect(throttled.statusCode).toBe(429);
+  });
+
+  it('guards against empty PATCH, default clobbering, concurrent reset, CSRF Origin, and X-Forwarded-For spoofing', async () => {
+    const isolatedApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      rateLimits: {
+        loginMaxPerWindow: 3,
+        writeMaxPerWindow: 200,
+      },
+    });
+
+    try {
+      const snap = (
+        await isolatedApp.inject({ method: 'GET', url: '/api/workspace' })
+      ).json<WorkspaceSnapshot>();
+
+      // Empty {} PATCH must return 400 and MUST NOT fork a sandbox
+      const emptySlotPatch = await isolatedApp.inject({
+        method: 'PATCH',
+        url: `/api/deploy-slots/${snap.deploySlots[0]!.id}`,
+        payload: {},
+      });
+      expect(emptySlotPatch.statusCode).toBe(400);
+      expect(emptySlotPatch.headers['x-sandbox-forked']).toBeUndefined();
+      expect(emptySlotPatch.headers['set-cookie']).toBeUndefined();
+
+      const emptyTeamPatch = await isolatedApp.inject({
+        method: 'PATCH',
+        url: `/api/teams/${snap.teams[0]!.id}`,
+        payload: {},
+      });
+      expect(emptyTeamPatch.statusCode).toBe(400);
+      expect(emptyTeamPatch.headers['x-sandbox-forked']).toBeUndefined();
+
+      // Unpatched fields must not be clobbered by schema defaults
+      const noDeploySlot = snap.deploySlots.find((s) => s.status === 'no_deploy')!;
+      expect(noDeploySlot).toBeTruthy();
+      const slotPatch = await isolatedApp.inject({
+        method: 'PATCH',
+        url: `/api/deploy-slots/${noDeploySlot.id}`,
+        payload: { comment: 'Keep no_deploy status' },
+      });
+      expect(slotPatch.statusCode).toBe(200);
+      expect(slotPatch.json().status).toBe('no_deploy');
+      const sbxCookie = extractCookieHeader(slotPatch.headers['set-cookie'], 'wp_sandbox')!;
+
+      const sbxSnap = (
+        await isolatedApp.inject({
+          method: 'GET',
+          url: '/api/workspace',
+          headers: { cookie: sbxCookie },
+        })
+      ).json<WorkspaceSnapshot>();
+
+      const rotationTeam = sbxSnap.teams.find((t) => t.participatesInDeployRotation)!;
+      const teamPatch = await isolatedApp.inject({
+        method: 'PATCH',
+        url: `/api/teams/${rotationTeam.id}`,
+        headers: { cookie: sbxCookie },
+        payload: { minDevsOnDeploy: 4 },
+      });
+      expect(teamPatch.statusCode).toBe(200);
+      expect(teamPatch.json().color).toBe(rotationTeam.color);
+      expect(teamPatch.json().participatesInDeployRotation).toBe(true);
+
+      const splitPerson = sbxSnap.people.find((p) => p.teams.length === 2)!;
+      const personPatchName = await isolatedApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${splitPerson.id}`,
+        headers: { cookie: sbxCookie },
+        payload: { displayName: 'Renamed Split Dev' },
+      });
+      expect(personPatchName.statusCode).toBe(200);
+      expect(personPatchName.json().role).toBe(splitPerson.role);
+      expect(personPatchName.json().teams).toHaveLength(2);
+
+      const personPatchTeams = await isolatedApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${splitPerson.id}`,
+        headers: { cookie: sbxCookie },
+        payload: { teams: [{ teamId: rotationTeam.id, weight: 1 }] },
+      });
+      expect(personPatchTeams.statusCode).toBe(200);
+      expect(personPatchTeams.json().teams).toEqual([
+        { teamId: rotationTeam.id, weight: 1 },
+      ]);
+
+      // Admin login + cross-origin CSRF rejection + concurrent reset-canonical safety
+      const loginRes = await isolatedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: ADMIN_PASS },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const adminCookie = extractCookieHeader(loginRes.headers['set-cookie'], 'wp_admin')!;
+      expect(loginRes.headers['set-cookie']).toContain('SameSite=Strict');
+
+      const csrfRes = await isolatedApp.inject({
+        method: 'POST',
+        url: '/api/admin/reset-canonical',
+        headers: {
+          cookie: adminCookie,
+          origin: 'https://evil.ternstrom.net',
+          host: 'plan.ternstrom.net',
+        },
+      });
+      expect(csrfRes.statusCode).toBe(403);
+
+      const [resetA, resetB] = await Promise.all([
+        isolatedApp.inject({
+          method: 'POST',
+          url: '/api/admin/reset-canonical',
+          headers: { cookie: adminCookie },
+        }),
+        isolatedApp.inject({
+          method: 'POST',
+          url: '/api/admin/reset-canonical',
+          headers: { cookie: adminCookie },
+        }),
+      ]);
+      expect(resetA.statusCode).toBe(200);
+      expect(resetB.statusCode).toBe(200);
+
+      // Spoofing X-Forwarded-For must NOT bypass login rate limiting (trustProxy=false)
+      for (let i = 0; i < 2; i++) {
+        await isolatedApp.inject({
+          method: 'POST',
+          url: '/api/admin/login',
+          headers: { 'x-forwarded-for': `203.0.113.${i + 1}` },
+          payload: { password: 'wrong' },
+        });
+      }
+      const spoofedBlocked = await isolatedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        headers: { 'x-forwarded-for': '198.51.100.99' },
+        payload: { password: ADMIN_PASS },
+      });
+      expect(spoofedBlocked.statusCode).toBe(429);
+    } finally {
+      await isolatedApp.close();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type {
   AbsenceStatus,
   DeployStatus,
@@ -7,6 +7,7 @@ import type {
   ProcessArea,
 } from '../../shared/index.js';
 import type { AppDatabase } from './client.js';
+import { WORKSPACE_SYNC_LOCK_ID } from './migrate.js';
 import {
   absences,
   deploySlots,
@@ -758,6 +759,7 @@ export async function ensureCanonicalWorkspace(db: AppDatabase): Promise<string>
   }
 
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${WORKSPACE_SYNC_LOCK_ID})`);
     // Re-check inside transaction in case of concurrent startup
     const recheck = await tx
       .select({ id: workspaces.id })
@@ -784,6 +786,7 @@ export async function ensureCanonicalWorkspace(db: AppDatabase): Promise<string>
 
 export async function resetCanonicalWorkspace(db: AppDatabase): Promise<string> {
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${WORKSPACE_SYNC_LOCK_ID})`);
     await tx.delete(workspaces).where(eq(workspaces.isCanonical, true));
     const [created] = await tx
       .insert(workspaces)

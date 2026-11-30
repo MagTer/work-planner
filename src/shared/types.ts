@@ -76,7 +76,14 @@ export const createTeamSchema = z.object({
 });
 export type CreateTeamInput = z.infer<typeof createTeamSchema>;
 
-export const updateTeamSchema = createTeamSchema.partial();
+export const updateTeamSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  shortCode: z.string().trim().min(1).max(12).optional(),
+  color: hexColorSchema.optional(),
+  participatesInDeployRotation: z.boolean().optional(),
+  rotationOrder: z.number().int().min(1).max(100).nullable().optional(),
+  minDevsOnDeploy: z.number().int().min(0).max(100).optional(),
+});
 export type UpdateTeamInput = z.infer<typeof updateTeamSchema>;
 
 export const teamSchema = z.object({
@@ -107,7 +114,14 @@ export const createPersonSchema = z.object({
 });
 export type CreatePersonInput = z.infer<typeof createPersonSchema>;
 
-export const updatePersonSchema = createPersonSchema.partial();
+export const updatePersonSchema = z.object({
+  displayName: z.string().trim().min(1).max(120).optional(),
+  role: z.string().trim().min(1).max(80).optional(),
+  managerName: z.string().trim().min(1).max(120).nullable().optional(),
+  calendarId: uuidSchema.optional(),
+  active: z.boolean().optional(),
+  teams: z.array(personTeamInputSchema).max(10).optional(),
+});
 export type UpdatePersonInput = z.infer<typeof updatePersonSchema>;
 
 export const personSchema = z.object({
@@ -240,7 +254,13 @@ export const createDeploySlotSchema = z.object({
 });
 export type CreateDeploySlotInput = z.infer<typeof createDeploySlotSchema>;
 
-export const updateDeploySlotSchema = createDeploySlotSchema.partial();
+export const updateDeploySlotSchema = z.object({
+  deployDate: isoDateSchema.optional(),
+  status: deployStatusSchema.optional(),
+  leadTeamId: uuidSchema.nullable().optional(),
+  leadPersonId: uuidSchema.nullable().optional(),
+  comment: z.string().trim().max(400).nullable().optional(),
+});
 export type UpdateDeploySlotInput = z.infer<typeof updateDeploySlotSchema>;
 
 export const deploySlotSchema = z.object({
