@@ -650,13 +650,15 @@ async function populateWorkspace(db: AppDatabase, workspaceId: string): Promise<
     await db.insert(absences).values(absenceRows);
   }
 
-  // 6. Weekly Tuesday deploy slots (4-deploy rolling rotation across 5 teams)
+  // 6. Weekly Tuesday deploy slots: a 4-week rolling rotation across 5 teams. Every week uses up
+  // the turn and carries a lead, shipping to prod or not — dev/test deploys go out every week
+  // (operator, 2026-11-30; I10 in §6 of docs/planning/WORK-PLANNER-DESIGN.md).
   const rotatingTeamNames = SEED_TEAMS.filter((t) => t.participatesInDeployRotation)
     .sort((a, b) => (a.rotationOrder ?? 0) - (b.rotationOrder ?? 0))
     .map((t) => t.name);
 
   const tuesdays = generateTuesdays('2026-01-06', '2027-06-29');
-  let activeDeployCounter = 0;
+  let weekCounter = 0;
 
   const slotRows = tuesdays.map((date) => {
     let status: DeployStatus = 'deploy';
@@ -673,11 +675,9 @@ async function populateWorkspace(db: AppDatabase, workspaceId: string): Promise<
       comment = 'X-Mas break';
     }
 
-    const teamIndex = Math.floor(activeDeployCounter / 4) % rotatingTeamNames.length;
+    const teamIndex = Math.floor(weekCounter / 4) % rotatingTeamNames.length;
     const teamName = rotatingTeamNames[teamIndex]!;
-    const leadTeamId = status === 'deploy' || status === 'bugfix_only'
-      ? (teamIdByName.get(teamName) ?? null)
-      : null;
+    const leadTeamId = teamIdByName.get(teamName) ?? null;
 
     let leadPersonId: string | null = null;
     if (leadTeamId) {
@@ -688,7 +688,7 @@ async function populateWorkspace(db: AppDatabase, workspaceId: string): Promise<
       if (date === '2026-12-08') {
         const platTeamId = teamIdByName.get('Platform') ?? leadTeamId;
         leadPersonId = personIdByName.get('Oskar Nyström') ?? null;
-        activeDeployCounter++;
+        weekCounter++;
         return {
           workspaceId,
           deployDate: date,
@@ -699,7 +699,7 @@ async function populateWorkspace(db: AppDatabase, workspaceId: string): Promise<
         };
       }
       if (date === '2026-12-15') {
-        activeDeployCounter++;
+        weekCounter++;
         return {
           workspaceId,
           deployDate: date,
@@ -711,7 +711,7 @@ async function populateWorkspace(db: AppDatabase, workspaceId: string): Promise<
       }
       const defaultLeadName = DEFAULT_LEAD_BY_TEAM[teamName];
       leadPersonId = defaultLeadName ? (personIdByName.get(defaultLeadName) ?? null) : null;
-      activeDeployCounter++;
+      weekCounter++;
     }
 
     return {

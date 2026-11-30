@@ -1,17 +1,21 @@
 // Deploy Lead Team rotation (work-planner:WORK-PLANNER-R2): each rotating team leads a run of
-// consecutive *active* deploys (default 4, `Deploy Schedule!C` in `Team Planning.xlsx`), then the
-// next team in `rotationOrder` takes over. Slots that do not ship (`no_deploy`, `freeze`) do not
-// use up a team's turn — the same convention the synthetic seed follows.
+// consecutive weekly slots (default 4, `Deploy Schedule!C` in `Team Planning.xlsx`), then the
+// next team in `rotationOrder` takes over. Every slot uses up the turn, shipping or not: dev and
+// test deploys go out every week, so the lead responsibility rolls on even when nothing ships to
+// prod (operator, 2026-11-30, answering I10 in §6 of docs/planning/WORK-PLANNER-DESIGN.md; the
+// real workbook counts turns the same way). An earlier version skipped no_deploy/freeze slots,
+// following the synthetic seed, and was wrong.
 //
 // Editing one slot ripples: the caller names an anchor slot, the team that leads it and which
-// deploy of that team's turn it is; every active slot from the anchor on is re-derived and every
-// slot before it is left alone. The result is a proposal — nothing here writes.
+// deploy of that team's turn it is; every slot from the anchor on is re-derived and every slot
+// before it is left alone. The result is a proposal — nothing here writes.
 
 import type { DeploySlot, DeployStatus, Team } from '../types.js';
 
 export const DEFAULT_DEPLOYS_PER_TEAM = 4;
 
-/** Statuses that ship and so need a lead team, a lead and capacity. */
+/** Statuses that ship to prod: judged for team capacity and event collisions. Every slot, these
+ * or not, has a lead team and a lead (I10, I11 in §6 of the plan). */
 export const ACTIVE_DEPLOY_STATUSES: ReadonlySet<DeployStatus> = new Set([
   'deploy',
   'bugfix_only',
@@ -26,7 +30,6 @@ export class RotationError extends Error {
     readonly code:
       | 'no_rotating_teams'
       | 'anchor_slot_not_found'
-      | 'anchor_slot_inactive'
       | 'team_not_in_rotation'
       | 'position_out_of_range',
     message: string,
@@ -63,7 +66,7 @@ export interface RotationAssignment {
   deployDate: string;
   previousTeamId: string | null;
   teamId: string;
-  /** 1-based position of this deploy within the team's turn. */
+  /** 1-based position of this slot within the team's turn. */
   turnPosition: number;
   changed: boolean;
 }
@@ -94,18 +97,10 @@ export function planRotation(req: RotationRequest): RotationAssignment[] {
   if (anchorAt < 0) {
     throw new RotationError('anchor_slot_not_found', 'Anchor deploy slot not found');
   }
-  if (!isActiveDeploy(sorted[anchorAt]!)) {
-    throw new RotationError(
-      'anchor_slot_inactive',
-      'Anchor deploy slot does not ship (no_deploy or freeze)',
-    );
-  }
-
   const out: RotationAssignment[] = [];
-  // `step` counts active deploys from the start of the anchor team's turn.
+  // `step` counts slots from the start of the anchor team's turn.
   let step = position - 1;
   for (const slot of sorted.slice(anchorAt)) {
-    if (!isActiveDeploy(slot)) continue;
     const team = order[(teamIndex + Math.floor(step / perTeam)) % order.length]!;
     out.push({
       slotId: slot.id,

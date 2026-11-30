@@ -21,7 +21,9 @@
     "@fastify/cookie": "^11.0.2",
     "@fastify/static": "^11.0.0",
     "drizzle-orm": "^0.45.4",
+    "fast-xml-parser": "^5.12.1",
     "fastify": "^5.3.2",
+    "fflate": "^0.8.3",
     "postgres": "^3.4.10",
     "zod": "^4.6.7"
   },

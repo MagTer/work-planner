@@ -38,7 +38,7 @@ describe('deploy team rotation (R2)', () => {
     expect(out.filter((a) => a.changed)).toHaveLength(6);
   });
 
-  it('does not spend a turn on slots that do not ship', () => {
+  it('spends a turn on every week, shipped or not (operator 2026-11-30: dev/test deploys still need a lead)', () => {
     const ws = rotationWorkspace();
     ws.deploySlots[1]!.status = 'freeze';
     ws.deploySlots[2]!.status = 'no_deploy';
@@ -48,12 +48,11 @@ describe('deploy team rotation (R2)', () => {
       anchorSlotId: 'slot-2026-01-06',
       teamId: 'A',
     });
-    expect(out.map((a) => a.deployDate)).not.toContain('2026-01-13');
+    expect(out.map((a) => a.deployDate)).toContain('2026-01-13');
     expect(out.slice(0, 5).map((a) => `${a.teamId}${a.turnPosition}`)).toEqual([
       'A1', 'A2', 'A3', 'A4', 'B1',
     ]);
-    // Active deploys left: 01-06, 01-27, 02-03, 02-10 are A's four; B starts on 02-17.
-    expect(out[4]!.deployDate).toBe('2026-02-17');
+    expect(out[4]!.deployDate).toBe('2026-02-03');
   });
 
   it('ripples from a mid-turn anchor and leaves earlier slots alone', () => {
@@ -99,7 +98,7 @@ describe('deploy team rotation (R2)', () => {
     expect(code(() => planRotation({ ...base, position: 5 }))).toBe('position_out_of_range');
     expect(code(() => planRotation({ ...base, teams: [] }))).toBe('no_rotating_teams');
     ws.deploySlots[0]!.status = 'freeze';
-    expect(code(() => planRotation(base))).toBe('anchor_slot_inactive');
+    expect(code(() => planRotation(base))).toBe('none'); // a frozen week still has a lead team
   });
 });
 

@@ -400,3 +400,20 @@ export const rotationRequestSchema = z.object({
   deploysPerTeam: z.number().int().min(1).max(52).default(4),
 });
 export type RotationRequestInput = z.infer<typeof rotationRequestSchema>;
+
+// --- .xlsx import (work-planner:WORK-PLANNER-U4) ---
+
+export const XLSX_CONTENT_TYPE =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+export const importQuerySchema = z.object({
+  /** `preview` parses and reports, writing nothing; `commit` replaces the workspace's records. */
+  mode: z.enum(['preview', 'commit']).default('preview'),
+  /** Forced on for visitors; only an admin may pass `false`. */
+  anonymize: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  targetYear: z.coerce.number().int().min(2000).max(2100).optional(),
+});
+export type ImportQuery = z.infer<typeof importQuerySchema>;

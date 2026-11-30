@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2, U3]
+units_done: [U1, U2, U3, U4]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -385,7 +385,7 @@ For each date $d$ and person $p$:
 ## 6. `U3` engine — interpretations made while building (2026-11-30)
 
 The plan fixes *which* rules exist (`R2`, `R4`); these choices of *how* each one judges were made
-while building `work-planner:WORK-PLANNER-U3` (`src/shared/engine/`). None was decided by the operator. Each is
+while building `work-planner:WORK-PLANNER-U3` (`src/shared/engine/`). Unless marked as decided, each is
 an inference from the source named and stays open to reversal; the code comment at each site
 points here.
 
@@ -400,7 +400,51 @@ points here.
 | I7 | A passed deadline is not reported as overdue. | The model records no completion, so overdue and done cannot be told apart. |
 | I8 | Lead candidates are every active member of the lead team, ranked by coverage, then worst-case days available that week; `?roles=` narrows them. | `R2` ranks "members of the active Deploy Lead Team"; the workbook's `Deploy Lead` column is empty, so no role convention could be read. |
 | I9 | Applying a rotation clears a slot's lead when that person is not a member of the slot's new lead team. | `R2` couples lead and team; keeping a non-member would plant a `lead_not_in_team` finding. |
+| I10 | **Decided by the operator, 2026-11-30:** every weekly slot uses up the rotation turn, shipping to prod or not (*"det går alltid deployer till dev och test så ett ansvar finns även fast det inte är deploy till prod … Ansvaret rullar alltså på som vanligt"*). The seed follows the same rule. | The first version skipped `no_deploy`/`freeze` slots after the synthetic seed. It was wrong: the real `Deploy Schedule` counts every week (measured 2026-11-30, rows 39–42). |
+| I11 | **Decided by the operator, 2026-11-30:** the Deploy Lead rule (`deploy_lead_missing_or_absent`) judges every weekly slot, `no_deploy` and `freeze` included, because the lead is responsible for dev/test deploys those weeks too (*"Kör på A för lead rollen"*). Capacity and collision rules still judge shipping slots only. | Raised by the PR #7 review after I10: with every week carrying a lead, an absent lead on a frozen week went unreported. |
 
 Not in `U3`: expanding `recurrence_rule` templates into a new planning year (`R5`). The unit's
 deliverable names reminder/deadline alerts only. Recurrence belongs with the period manager in
 `U6` unless the operator says otherwise.
+
+---
+
+## 7. `U4` importer and exporter — interpretations and measurements (2026-11-30)
+
+**Measured against the real `Team Planning.xlsx` (local only, never in git), anonymizer on:** 54
+people, 12 teams (5 in rotation), 392 absences from 1,751 day cells (1,719 confirmed, 21
+preliminary, 1 half day, 2 parental leave, 8 text labels), 112 deploy slots (93 deploy, 18
+no_deploy, 1 bugfix_only), 35 holiday entries and 102 planning items. Exporting that import and
+importing the export gave the same counts. No real name, and no part of one, occurs in the
+anonymized preview, the sandbox workspace or the unzipped export. A first measurement found one
+synthetic name equal to a real person's full name, and several synthetic first or last names
+equal to real ones. The anonymizer now skips any synthetic name that shares a part with a name
+in the upload; after that change, the count was zero. Synthetic names are assigned by order of
+appearance, never derived from the real name.
+
+Two workbook defects found on the way:
+- `Vacations!AO2` holds `48` where 2025-11-28 belongs. Two people's cells for that day were
+  silently dropped until the importer learned to restore a non-date between two dates exactly two
+  days apart (warning `date_cell_inferred`).
+- `Deploy Schedule` has 6 dated rows (114–119) without a status. They are skipped and reported
+  (`unknown_deploy_status`), never guessed. The `122 rows` in §1 came from the sheet's declared
+  dimension `A1:P123`; 118 rows actually carry a date.
+
+Unless marked as decided, the choices below are inferences, each open to reversal.
+
+| # | Choice | Inferred from |
+|---|---|---|
+| J1 | The workbook has no country column, so everyone is placed on the `SE` calendar. Foreign holiday names typed into vacation cells (`Carnival Monday`, `Whit Monday` …) are imported as `other_leave` with the name as note, so availability equals what the workbook showed. | Assigning a country from labels was rejected: `Whit Monday` is a holiday in DE, DK and NO alike. |
+| J2 | Absence and event day-runs join across weekends; holiday runs do not. | Vacations are marked on weekdays; a Mon–Fri week plus the next Monday is one absence. |
+| J3 | `Deploy` with comment *Bugfix only* → `bugfix_only`; `No Deploy` → `no_deploy`. Comments such as *X-Mas break* or *Vacation pause* are kept as text, not turned into `freeze`. | The workbook has only the two status values. |
+| J4 | Rotation order is the order teams first appear in *Responsible Team*, not the side list in column N (which reads *Gulde & Find* and *OtD?*). | Measured in the real sheet. |
+| J5 | Rotating teams get `minDevsOnDeploy = 1`. No role floors are imported (warnings `min_devs_defaulted`, `no_role_floors`). | The workbook holds neither. |
+| J6 | Impacting Events: a title with *release* → `release`; *Deployschema* → an `hr` deadline; *(preliminary)* or *to be confirmed* → tentative. | `F1.3`, `F5`. |
+| J7 | Target Content months are placed in a target year. By default that is the first 1 January among the Vacations dates (2026 for the real file), and a period that ends in an earlier month wraps into the next year. Rows in categories another sheet holds with real dates (deploy, Impacting Events, Demo Schedule) are skipped, so collisions are not counted twice. Rows without any month are skipped and reported. | Measured: CoroPak and Skills days appeared twice before the skip. |
+| J8 | **Decided by the operator, 2026-11-30:** an admin may import without the anonymizer into any workspace, the canonical one included (*"i den här demon spelar riktiga namn ingen roll"*). Visitors stay forced on (`D2`). | The first version refused unanonymized imports into canonical, which was stricter than `D2`. That refusal is withdrawn. |
+| J9 | The upload is the raw workbook body (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), not multipart. | One file per request; no multipart parser dependency. |
+| J10 | **Decided by the operator, 2026-11-30:** team names pass the anonymizer untouched (*"team namn kan få vara intakta med, det är inget hemligt"*). | The PR #7 review noted that a team named after a person would leak, and a version on this branch scrubbed team names. That was withdrawn on the operator's word. |
+| J11 | **Decided by the operator, 2026-11-30:** visitor imports keep fully synthetic names, as `work-planner:WORK-PLANNER-D2` says (*"Kör på påhittade namn som D2 säger"*). The alternative, keeping real first names with synthetic surnames, was rejected: it would store real first names in Postgres, and in a small organisation a first name plus team and role often identifies a person. |  |
+
+The `.xlsx` export follows the same sheet layout, and what that layout cannot hold is listed
+at the top of `src/server/xlsx/export.ts`. The JSON export is lossless.

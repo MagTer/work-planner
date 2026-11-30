@@ -13,6 +13,7 @@ import {
   ENGINE_MAX_RANGE_DAYS,
   evaluateFindings,
   findingsQuerySchema,
+  importQuerySchema,
   leadCandidatesQuerySchema,
   planRotation,
   rankLeadCandidates,
@@ -37,6 +38,7 @@ import {
   updateTeamSchema,
   upsertRoleCapacityRuleSchema,
   uuidSchema,
+  XLSX_CONTENT_TYPE,
 } from '../../shared/index.js';
 import {
   ADMIN_COOKIE_NAME,
@@ -61,6 +63,10 @@ import {
   teams,
 } from '../db/schema.js';
 import { resetCanonicalWorkspace } from '../db/seed.js';
+import { replaceWorkspaceContents } from '../xlsx/commit.js';
+import { buildJsonExport, buildWorkbookXlsx, ExportTooLargeError } from '../xlsx/export.js';
+import { ImportError, importTeamPlanning } from '../xlsx/import.js';
+import { readWorkbook, XLSX_LIMITS, XlsxError } from '../xlsx/workbook.js';
 import {
   buildSessionInfo,
   deleteSandboxById,
@@ -85,6 +91,8 @@ export interface ApiPluginOptions {
     loginMaxPerWindow?: number;
     writeMaxPerWindow?: number;
     forkMaxPerWindow?: number;
+    importMaxPerWindow?: number;
+    exportMaxPerWindow?: number;
   };
 }
 
@@ -167,6 +175,12 @@ function handleApiError(err: unknown, reply: FastifyReply) {
   if (err instanceof ApiHttpError) {
     return reply.code(err.statusCode).send({ error: err.message });
   }
+  if (err instanceof ExportTooLargeError) {
+    return reply.code(422).send({ error: err.message, code: err.code });
+  }
+  if (err instanceof XlsxError || err instanceof ImportError) {
+    return reply.code(400).send({ error: err.message, code: err.code });
+  }
   if (err instanceof RotationError) {
     return reply
       .code(err.code === 'anchor_slot_not_found' ? 404 : 400)
@@ -190,6 +204,11 @@ function handleApiError(err: unknown, reply: FastifyReply) {
       .code(409)
       .send({ error: 'Referenced resource cannot be removed or does not exist' });
   }
+  // Invalid date/time values (22007, 22008) are input errors; the importer refuses them first,
+  // this keeps any that slip past from surfacing as a 500.
+  if (pgCode === '22007' || pgCode === '22008') {
+    return reply.code(400).send({ error: 'Invalid date value' });
+  }
   if (pgCode === '23514') {
     return reply.code(400).send({ error: 'Constraint check failed' });
   }
@@ -209,6 +228,20 @@ export function registerApiRoutes(
   const writeLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.writeMaxPerWindow ?? 120,
     windowMs: 60 * 1000,
+  });
+
+  // R8: imports parse up to 5 MiB of untrusted ZIP/XML each, so they get their own, tighter
+  // budget on top of the write limiter.
+  const importLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.importMaxPerWindow ?? 10,
+    windowMs: 10 * 60 * 1000,
+  });
+
+  // Exports build a whole workbook on the request thread and need no login (fourth PR #7
+  // review), so they get a per-IP budget too, shared by the .xlsx and .json forms.
+  const exportLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.exportMaxPerWindow ?? 30,
+    windowMs: 10 * 60 * 1000,
   });
 
   const forkLimiter = new SlidingWindowRateLimiter({
@@ -1515,6 +1548,112 @@ export function registerApiRoutes(
 
         return { status: 200, body: { updated: changes.length, changes } };
       });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // --- .xlsx import & export (work-planner:WORK-PLANNER-U4) ---
+
+  function uploadBytes(request: FastifyRequest): Uint8Array {
+    const body = request.body;
+    if (!(body instanceof Buffer) || body.byteLength === 0) {
+      throw new ApiHttpError(415, `Send the workbook as ${XLSX_CONTENT_TYPE}`);
+    }
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+
+  // Raw workbook bytes, not multipart: one file per request, nothing else in the body. The
+  // parser lives in this encapsulated scope so only the import route accepts binary bodies of
+  // up to 5 MiB; every other route keeps answering 415 to them (fifth PR #7 review).
+  void app.register(async (scope) => {
+    scope.addContentTypeParser(
+      [XLSX_CONTENT_TYPE, 'application/octet-stream'],
+      { parseAs: 'buffer', bodyLimit: XLSX_LIMITS.maxUploadBytes },
+      (_request, body, done) => done(null, body),
+    );
+
+    scope.post('/api/import/xlsx', async (request, reply) => {
+      try {
+        if (!enforceSameOrigin(request, reply)) return;
+        const limit = importLimiter.check(clientIpKey(request));
+        if (!limit.allowed) {
+          reply.header('Retry-After', String(limit.retryAfterSec));
+          return reply.code(429).send({ error: 'Too many imports' });
+        }
+        const query = importQuerySchema.parse(request.query);
+        // D2: a visitor's import is always anonymized. Asking otherwise is refused, not ignored.
+        if (!query.anonymize && !isAdminRequest(request)) {
+          return reply
+            .code(403)
+            .send({ error: 'Only an admin may import without anonymization', code: 'anonymizer_required' });
+        }
+        const plan = importTeamPlanning(readWorkbook(uploadBytes(request)), {
+          anonymize: query.anonymize,
+          targetYear: query.targetYear,
+        });
+        if (query.mode === 'preview') {
+          // The dry-run diff: a commit replaces the whole workspace, so beside what the workbook
+          // brings, show what would go. It is the workspace a commit would write to now (the
+          // caller's sandbox, else canonical, which a visitor's commit forks first).
+          const target = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+          const current = await loadWorkspaceSnapshot(db, target, false);
+          const replaces = {
+            people: current.people.length,
+            teams: current.teams.length,
+            holidayEntries: current.calendars.reduce((n, c) => n + c.entries.length, 0),
+            absences: current.absences.length,
+            deploySlots: current.deploySlots.length,
+            planningItems: current.planningItems.length,
+          };
+          return reply.code(200).send({ mode: 'preview', report: plan.report, replaces });
+        }
+        return await withWriteContext(request, reply, async (ctx) => {
+          // An admin may import real names anywhere, the canonical workspace included: in this
+          // demo real names do not matter (operator, 2026-11-30, answering J8 in §7 of the plan).
+          await db.transaction(async (tx) => {
+            await replaceWorkspaceContents(tx, ctx.workspace.id, plan);
+          });
+          return { status: 200, body: { mode: 'commit', report: plan.report } };
+        });
+      } catch (err) {
+        return handleApiError(err, reply);
+      }
+    });
+  });
+
+  function enforceExportRateLimit(request: FastifyRequest, reply: FastifyReply): boolean {
+    const res = exportLimiter.check(clientIpKey(request));
+    if (!res.allowed) {
+      reply.header('Retry-After', String(res.retryAfterSec));
+      reply.code(429).send({ error: 'Too many exports' });
+      return false;
+    }
+    return true;
+  }
+
+  app.get('/api/export.json', async (request, reply) => {
+    try {
+      if (!enforceExportRateLimit(request, reply)) return;
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+      reply.header('Content-Disposition', 'attachment; filename="work-planner.json"');
+      return buildJsonExport(records, workspace.name);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.get('/api/export.xlsx', async (request, reply) => {
+    try {
+      if (!enforceExportRateLimit(request, reply)) return;
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+      const bytes = buildWorkbookXlsx(records);
+      return reply
+        .header('Content-Type', XLSX_CONTENT_TYPE)
+        .header('Content-Disposition', 'attachment; filename="work-planner.xlsx"')
+        .send(Buffer.from(bytes));
     } catch (err) {
       return handleApiError(err, reply);
     }
