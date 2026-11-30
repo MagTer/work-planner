@@ -7,7 +7,7 @@ touches: [work-planner, home-server]
 open_decisions: []
 constraints:
   work-planner: []
-  home-server: [ADR-003, ADR-007, ADR-008, ADR-010, ADR-012, ADR-013, ADR-014, ADR-015, ADR-016, ADR-017, ADR-018, ADR-019, ADR-020, ADR-021, ADR-022, ADR-023, ADR-024, ADR-025, ADR-026, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031, ADR-032, ADR-033, ADR-034, ADR-035, ADR-036, ADR-037, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042, ADR-043, agent-config:ADR-011, agent-config:ADR-014, agent-config:ADR-015]
+  home-server: [ADR-003, ADR-007, ADR-008, ADR-010, ADR-012, ADR-013, ADR-014, ADR-015, ADR-016, ADR-017, ADR-018, ADR-019, ADR-020, ADR-021, ADR-022, ADR-023, ADR-024, ADR-025, ADR-026, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031, ADR-032, ADR-033, ADR-034, ADR-035, ADR-036, ADR-037, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042, ADR-043, ADR-044, agent-config:ADR-011, agent-config:ADR-014, agent-config:ADR-015]
 units:
   U1: [work-planner, chat]
   U2: [work-planner, todo]
@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1]
+units_done: [U1, U2]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -46,7 +46,7 @@ units_done: [U1]
   klona lokalt i dev mappen, lägg planen där"*). Commits in `home-server` for `U8` carry the
   trailer `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`.
 
-*Constraints read 2026-11-30 against every in-force `home-server` ADR (`home-server:ADR-003`..`home-server:ADR-043`,
+*Constraints read 2026-11-30 against every in-force `home-server` ADR (`home-server:ADR-003`..`home-server:ADR-044`,
 `agent-config:ADR-011`, `agent-config:ADR-014`, `agent-config:ADR-015`):*
 - `home-server:ADR-010`, `home-server:ADR-021`, `home-server:ADR-022`, `home-server:ADR-023`:
   `workplanner.ternstrom.net` sits on the public apex (`ternstrom.net`), routes exclusively through
@@ -63,6 +63,9 @@ units_done: [U1]
   live RAM headroom check on `talos-lab-01` and `pve-02`.
 - `home-server:ADR-041`: `work-planner` image in `clusters/base/work-planner/app.yaml` is pinned as
   `ghcr.io/magter/work-planner:<tag>@sha256:<digest>`.
+- `home-server:ADR-044`: `work-planner` crosses into `home-server` only via container image/tag pin,
+  route, and secret in `U8`, with no cross-repo path or layout seams against `agent-config` or
+  `second-brain-ai`.
 
 ---
 
