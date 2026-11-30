@@ -429,7 +429,7 @@ Two workbook defects found on the way:
   (`unknown_deploy_status`), never guessed. The `122 rows` in §1 came from the sheet's declared
   dimension `A1:P123`; 118 rows actually carry a date.
 
-None of the choices below was decided by the operator. Each is open to reversal.
+Unless marked as decided, the choices below are inferences, each open to reversal.
 
 | # | Choice | Inferred from |
 |---|---|---|
@@ -440,7 +440,7 @@ None of the choices below was decided by the operator. Each is open to reversal.
 | J5 | Rotating teams get `minDevsOnDeploy = 1`. No role floors are imported (warnings `min_devs_defaulted`, `no_role_floors`). | The workbook holds neither. |
 | J6 | Impacting Events: a title with *release* → `release`; *Deployschema* → an `hr` deadline; *(preliminary)* or *to be confirmed* → tentative. | `F1.3`, `F5`. |
 | J7 | Target Content months are placed in a target year. By default that is the first 1 January among the Vacations dates (2026 for the real file), and a period that ends in an earlier month wraps into the next year. Rows in categories another sheet holds with real dates (deploy, Impacting Events, Demo Schedule) are skipped, so collisions are not counted twice. Rows without any month are skipped and reported. | Measured: CoroPak and Skills days appeared twice before the skip. |
-| J8 | An admin may import without the anonymizer only into their own sandbox. Into the canonical workspace, which every visitor sees without login, it is refused (403). | Stricter than `D2`, which lets an admin switch the anonymizer off but does not name the target. Please confirm. |
+| J8 | **Decided by the operator, 2026-11-30:** an admin may import without the anonymizer into any workspace, the canonical one included (*"i den här demon spelar riktiga namn ingen roll"*). Visitors stay forced on (`D2`). | The first version refused unanonymized imports into canonical, which was stricter than `D2`. That refusal is withdrawn. |
 | J9 | The upload is the raw workbook body (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), not multipart. | One file per request; no multipart parser dependency. |
 
 The `.xlsx` export follows the same sheet layout, and what that layout cannot hold is listed

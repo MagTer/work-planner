@@ -1582,11 +1582,8 @@ export function registerApiRoutes(
         return reply.code(200).send({ mode: 'preview', report: plan.report });
       }
       return await withWriteContext(request, reply, async (ctx) => {
-        // The canonical workspace is shown to every visitor without login: real names never go
-        // there, admin or not (inferred, not decided: see §7 of the plan).
-        if (!query.anonymize && ctx.workspace.isCanonical) {
-          throw new ApiHttpError(403, 'Unanonymized imports are refused for the public canonical workspace');
-        }
+        // An admin may import real names anywhere, the canonical workspace included: in this
+        // demo real names do not matter (operator, 2026-11-30, answering J8 in §7 of the plan).
         await db.transaction(async (tx) => {
           await replaceWorkspaceContents(tx, ctx.workspace.id, plan);
         });

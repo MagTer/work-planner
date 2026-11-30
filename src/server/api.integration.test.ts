@@ -1174,7 +1174,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       expect(json.json<{ format: string; people: unknown[] }>()).toMatchObject({ format: 'work-planner/v1' });
       expect(json.json<{ people: unknown[] }>().people).toHaveLength(7);
 
-      // Admin: may preview without the anonymizer, but never write real names to canonical.
+      // Admin: may switch the anonymizer off (D2).
       const login = await xApp.inject({ method: 'POST', url: '/api/admin/login', payload: { password: ADMIN_PASS } });
       const adminCookie = extractCookieHeader(login.headers['set-cookie'], 'wp_admin')!;
       const adminPreview = await upload('/api/import/xlsx?anonymize=false', fixture, adminCookie);
@@ -1191,10 +1191,12 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
         await xApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
       ).body;
       expect(leaks(adminSandboxBody)).toEqual(expect.arrayContaining(['Bo Exempel']));
+      // ...and, by the operator's decision of 2026-11-30 (J8), into canonical as well.
       const adminCanonical = await upload('/api/import/xlsx?mode=commit&anonymize=false', fixture, adminCookie);
-      expect(adminCanonical.statusCode).toBe(403);
+      expect(adminCanonical.statusCode).toBe(200);
       const canonicalAfter = (await xApp.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
-      expect(canonicalAfter.people).toHaveLength(54);
+      expect(canonicalAfter.people).toHaveLength(7);
+      await resetCanonicalWorkspace(dbHandle.db);
     } finally {
       await xApp.close();
     }
