@@ -400,7 +400,9 @@ points here.
 | I7 | A passed deadline is not reported as overdue. | The model records no completion, so overdue and done cannot be told apart. |
 | I8 | Lead candidates are every active member of the lead team, ranked by coverage, then worst-case days available that week; `?roles=` narrows them. | `R2` ranks "members of the active Deploy Lead Team"; the workbook's `Deploy Lead` column is empty, so no role convention could be read. |
 | I9 | Applying a rotation clears a slot's lead when that person is not a member of the slot's new lead team. | `R2` couples lead and team; keeping a non-member would plant a `lead_not_in_team` finding. |
+| I10 | **Open, contradicted by measurement.** The rotation skips `no_deploy` and `freeze` slots, so a non-shipping week does not use up a team's turn. | Followed the synthetic seed written in `U2`. MEASURED 2026-11-30 in the real `Deploy Schedule`: the turn counts every week. Guide & Find's four-week turn (rows 39–42) consisted entirely of `No Deploy` summer weeks. Unchanged until the operator says which rule is intended. |
 
 Not in `U3`: expanding `recurrence_rule` templates into a new planning year (`R5`). The unit's
 deliverable names reminder/deadline alerts only. Recurrence belongs with the period manager in
 `U6` unless the operator says otherwise.
+

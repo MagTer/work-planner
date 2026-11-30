@@ -1,7 +1,9 @@
 // Deploy Lead Team rotation (work-planner:WORK-PLANNER-R2): each rotating team leads a run of
 // consecutive *active* deploys (default 4, `Deploy Schedule!C` in `Team Planning.xlsx`), then the
 // next team in `rotationOrder` takes over. Slots that do not ship (`no_deploy`, `freeze`) do not
-// use up a team's turn — the same convention the synthetic seed follows.
+// use up a team's turn. That convention came from the synthetic seed and is CONTRADICTED by the
+// real workbook, where a turn counts every week shipped or not (measured 2026-11-30; open as I10
+// in §6 of docs/planning/WORK-PLANNER-DESIGN.md until the operator decides).
 //
 // Editing one slot ripples: the caller names an anchor slot, the team that leads it and which
 // deploy of that team's turn it is; every active slot from the anchor on is re-derived and every
