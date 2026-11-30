@@ -1,0 +1,378 @@
+---
+key: WORK-PLANNER
+status: signed
+signed: 2026-11-30
+purpose: Replace the Team Planning.xlsx annual wheel and operational schedule with a full TypeScript and Postgres web application deployed as a public PoC at workplanner.ternstrom.net on the lab cluster.
+touches: [work-planner, home-server]
+open_decisions: []
+constraints:
+  work-planner: []
+  home-server: [ADR-003, ADR-007, ADR-008, ADR-010, ADR-012, ADR-013, ADR-014, ADR-015, ADR-016, ADR-017, ADR-018, ADR-019, ADR-020, ADR-021, ADR-022, ADR-023, ADR-024, ADR-025, ADR-026, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031, ADR-032, ADR-033, ADR-034, ADR-035, ADR-036, ADR-037, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042, ADR-043, agent-config:ADR-011, agent-config:ADR-014, agent-config:ADR-015]
+units:
+  U1: [work-planner, chat]
+  U2: [work-planner, todo]
+  U3: [work-planner, todo]
+  U4: [work-planner, todo]
+  U5: [work-planner, todo]
+  U6: [work-planner, todo]
+  U7: [work-planner, todo]
+  U8: [home-server, chat]
+units_after:
+  U2: [U1]
+  U3: [U2]
+  U4: [U2]
+  U5: [U2, U3, U4]
+  U6: [U2, U3]
+  U7: [U5, U6]
+  U8: [U7]
+units_merged: []
+units_done: []
+---
+
+# WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
+
+**Status:** **SIGNED 2026-11-30 by the operator; all decisions (`D1`–`D6`) taken; the build (`U1`–`U8`) is authorised.**
+- 2026-11-30 (round 1): D1, D3, D4 and the repository-data half of D2 answered by the operator
+  (*"1, C - demo, men inte mvp / 2, A / 3, Allt / 4, typescript och Postgres /
+  workplanner.ternstrom.net"*).
+- 2026-11-30 (round 2): D2 Option A (*"1 a"*) and D5 (*"2 ok"*) accepted, and deployment scoped
+  exclusively to the `lab` cluster as a PoC (*"3 Undra om den kan gå på labbet och aldrig ta sig
+  till prod, eftersom det är en poc"*).
+- 2026-11-30 (round 3): D6 Option A (*"A"*) accepted — `workplanner.ternstrom.net` routes publicly
+  to `talos-lab-01` (`public_allowed = true` in `terraform/lab/main.tf`), leaving `prod`
+  (`talos-01`) completely untouched.
+- 2026-11-30 (repository placement): `MagTer/work-planner` created on GitHub, cloned to
+  `~/dev/work-planner`, and made the owner of this plan (*"Skapa repo work-planner i min github och
+  klona lokalt i dev mappen, lägg planen där"*). Commits in `home-server` for `U8` carry the
+  trailer `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`.
+
+*Constraints read 2026-11-30 against every in-force `home-server` ADR (`home-server:ADR-003`..`home-server:ADR-043`,
+`agent-config:ADR-011`, `agent-config:ADR-014`, `agent-config:ADR-015`):*
+- `home-server:ADR-010`, `home-server:ADR-021`, `home-server:ADR-022`, `home-server:ADR-023`:
+  `workplanner.ternstrom.net` sits on the public apex (`ternstrom.net`), routes exclusively through
+  `gateway-infra/public` via `ClusterIP` (`80 -> 8000`), never dual-homes on `falle.se`, and carries
+  the operator's explicit go-ahead in `D1` and `D6` before `terraform apply`.
+- `home-server:ADR-013`, `home-server:ADR-028`, `home-server:ADR-034`: structured JSON stdout logs
+  hold no PII or secrets; `/health` distinguishes `200` (DB reachable) from `503` (DB fault).
+- `home-server:ADR-017`, `home-server:ADR-018`: `clusters/lab/secrets/work-planner.enc.yaml` is
+  SOPS-encrypted by the operator on `ops` with the `lab` cluster recipient plus platform recipients;
+  no secret enters an agent session.
+- `home-server:ADR-019`: the workload lands on `lab` first — and by `D1` stops there as a PoC unless
+  a later plan promotes it.
+- `home-server:ADR-030`, `home-server:ADR-031`: `terraform/lab` runs only from `ops`, preceded by a
+  live RAM headroom check on `talos-lab-01` and `pve-02`.
+- `home-server:ADR-041`: `work-planner` image in `clusters/base/work-planner/app.yaml` is pinned as
+  `ghcr.io/magter/work-planner:<tag>@sha256:<digest>`.
+
+---
+
+## 1. Findings — what `Team Planning.xlsx` solves and where it breaks
+
+Read directly from the XML and formula AST of `Team Planning.xlsx` on 2026-11-30 (8 visible
+worksheets, 10,757 formula cells on `Overview`, 918 formula cells on `Vacations`).
+
+- **F1 — The core domain is cross-stream operational collision detection, not a calendar.**
+  The workbook joins eight sheets across ~54 people, ~12 teams (`Platform`, `Guide & Find`,
+  `Walter`, `Engage`, `Identity`, `OtD`, `Common`, `DEXI`, `CRM`, `CCM`, `Marketing Automation`,
+  `B2B`), 11 roles (`Developer` 17, `PO` 12, `Manager` 6, `BA` 5, `Infra` 4, `Other` 3, `UX` 2,
+  `Support` 2, `A/B-test` 1, `Analysis` 1, `GA Tracking` 1) and 7 managers. Its value is putting
+  five operational streams onto one timeline so planners see how they collide:
+  1. **Weekly Tuesday deploys (`Deploy Schedule`, 122 rows)** with status (`Deploy` / `No Deploy`),
+     a 4-deploy rolling **`Deploy Lead Team`** rotation across five teams (`Platform` →
+     `Guide & Find` → `Walter` → `Engage` → `Identity`, with `OtD?` noted in `N7`), an intended
+     `Deploy Lead` person, and freeze/scope notes (`Bugfix only`, `Vacation pause`, `X-Mas break`,
+     `Innovation week`).
+  2. **Monthly Wednesday demos (`Demo Schedule`, 25 rows).**
+  3. **Impacting events (`Impacting Events`, 74 rows):** external platform releases (`EBP`,
+     `CoroPak`), `Roadmap fusion #1..#4`, `Dev Meet #1..#3`, `Innovation week`, `Skills days`,
+     `Security days`, `Monitoring days`, `TechX Hackathon`, and decision deadlines (`Deployschema
+     for summer` / `Christmas Holidays`).
+  4. **Public holidays & school breaks (`Public Holidays`, 49 rows).**
+  5. **HR schedule (`HR Schedule`, 19 dated rows + scratch notes)** and **team absences
+     (`Vacations`, 54 people × 917 days, `2025-10-23`..`2028-04-26`).**
+
+- **F2 — Hardcoded column ceiling produces 558 `#N/A` errors (`Overview` rows 12–14).**
+  Availability for `Infra`, `Support` and `Developers` is computed with
+  `(COUNTIF(Vacations!$C:$C, "<Role>") - COUNTIFS(Vacations!$C:$C, "<Role>", INDEX(Vacations!$A:$AAA, 0, MATCH(B$2, Vacations!$A$2:$AAA$2, 0)), "<>")) & " / " & COUNTIF(Vacations!$C:$C, "<Role>")`.
+  Column `AAA` is column 703 (`2027-09-21`), whereas `Vacations` spans 921 columns (`AIK`,
+  `2028-04-26`) and `Overview` spans 1,179 columns (`ASI`, `2029-01-12`). Every cell after
+  `2027-09-21` evaluates to `#N/A` (186 broken days × 3 rows = 558 error cells).
+
+- **F3 — `INDEX/MATCH` silently drops same-day events and forces row-copying for spans.**
+  Every event band in `Overview` (`R4`..`R9`, `R18`) uses `INDEX(<Sheet>!$B:$B, MATCH(B$2, <Sheet>!$A:$A, 0))`.
+  `MATCH(..., 0)` returns only the **first** row matching a date: a second `Impacting Event` or
+  `HR Schedule` item on the same date vanishes from `Overview` with no warning. Multi-day events
+  (`Roadmap fusion`, 3–5 days; `Innovation week`, 4 days; `Sport Break`, 5 days) have to be
+  duplicated manually as one row per day.
+
+- **F4 — Availability math is blind to uncertainty, half-days, split teams, and the active `Deploy Lead Team`.**
+  1. `COUNTIFS(..., "<>")` counts *any* non-empty cell as 100 % absent: tentative markers (`(x)` 8,
+     `x?` 6, `(X)` 5, `?` 2), half-days (`1/2 X` 1) and parental leave (`FL` 2) are indistinguishable
+     from confirmed vacation (`x` 1,394 / `X` 324).
+  2. `Overview` displays only global role totals (`4 / 4` Infra, `2 / 2` Support, `17 / 17`
+     Developers). It never computes capacity inside **that week's `Deploy Lead Team`** — so a week
+     where 13/17 developers are working globally can still have 0/4 developers available in the
+     team responsible for leading the Tuesday deploy.
+  3. Two team members carry slash-joined dual teams (`Engage / Guide & Find`, `OtD / Platform`) and
+     8 rows (managers / cross-team BAs) carry no team, which flat string matching cannot attribute
+     cleanly.
+
+- **F5 — Crucial operational context is invisible in `Overview` or encoded as free-text hacks.**
+  `Deploy Schedule` column `E` (`Bugfix only`, `Vacation pause`, `Proposal Summer break`) and
+  `Impacting Events` column `C` (`to be confirmed`) are never pulled into `Overview`. `Deploy Lead`
+  (`Deploy Schedule` column `D`) is empty across all 122 weeks because assigning a person is
+  disconnected from seeing who in the `Deploy Lead Team` is actually working that week. Non-Swedish
+  public holidays (`Carnival Monday`, `Corpus Christi`, `Whit Monday`, `Maundy Thursday`, colored
+  `#FFB9B9`) are typed directly into individual employees' vacation cells because colleagues work
+  across countries without per-country holiday calendars.
+
+- **F6 — The "annual wheel" half (`Target Content`) could not be built in Excel at all.**
+  Sheet 8 (`Target Content`, 34 rows) and `HR Schedule!G12` (*"Kanske uppdelat på reminder och
+  deadline? Period funkar inte"*) document the missing macro layer: quarterly HR processes (`Q1`
+  Jan–Mar performance dialogues, target setting, development plans, salary review; `Q2` succession
+  reviews; `Q3` mid-year review; `Q4` feedback, evaluation and potential assessment), monthly/weekly
+  ceremonies (`QPulse`, `Demo & retro`, `Kompetensfika`, `Department meeting`), rule-based releases
+  (`CoroPak` *"First weekday in Mars / October"*), and reminder-before-deadline workflows (`Enter
+  summer vacation schedule` in April ahead of `Summer Vacation Planning complete`). Meanwhile, a
+  1,178-column daily grid requires a `JUMP TO TODAY` hyperlink formula just to navigate.
+
+- **F7 — Running lab-only on `talos-lab-01` behind `workplanner.ternstrom.net`.**
+  1. **Isolation from production (`scripts/lab-guests.sh`, `scripts/k8s-clusters.sh`):** `talos-lab-01`
+     (`VMID 220` on `pve-02`, `6144 MB` RAM, `cpu_units = 20`) is observed in the daily brief,
+     never pages Telegram on a pod restart, and is exempt from `backup-run.sh` Azure dumps (while
+     still carrying `backup.falle.se/dump: postgres` on the base `StatefulSet` so
+     `backup-k8s-selftest.sh` passes). Production (`talos-01`) receives zero extra workloads,
+     secrets or attack surface.
+  2. **Disk headroom on `talos-lab-01`:** `terraform/lab/variables.tf` declares `data_gb = 40` on
+     `scsi2` (`sync=standard`), with `32 GiB` currently allocated across `lab_data_volumes` (`2 + 4
+     + 1 + 6 + 2 + 6 + 5 + 2 + 4`), leaving **`8 GiB` free** — `"work-planner-pg" = { size = "2GiB" }`
+     fits without resizing the disk. Live RAM headroom on `talos-lab-01` and `pve-02` is checked
+     before provisioning (`home-server:ADR-031`).
+  3. **Public route on `lab` (`public_allowed`):** `terraform/prod/edge.tf` owns the singleton
+     Cloudflare `http_ratelimit` ruleset (`ternstrom_ratelimit`, 1,500 req / 10 s per IP) on
+     `ternstrom.net`. Because its expression (`http.request.uri.path wildcard "/*"`) applies
+     **zone-wide** to every proxied CNAME in `ternstrom.net`, setting `public_allowed = true` on
+     `module "tunnel"` in `terraform/lab/main.tf` places `workplanner.ternstrom.net` behind that
+     same Cloudflare edge rate limit while routing traffic exclusively to `lab`'s tunnel.
+
+---
+
+## 2. Requirements — full product scope ("demo, men inte mvp")
+
+- **R1 — Dual-scale visualization (Macro Årshjul + Micro Operational Timeline), not an Excel clone.**
+  1. **Macro view (Årshjul / Annual & Quarterly Overview):** A visual annual wheel (circular
+     ring-by-stream view **and** switchable 12-month swimlane view) showing multi-month/quarter
+     periods from `Target Content` (HR cycles, release windows, summer/Christmas deploy freezes,
+     recurring ceremonies), major milestones, reminders, and capacity heat bands across the year.
+  2. **Micro view (Operational Collision Matrix & Week Planner):** Focused 2-week / 6-week /
+     12-week / custom range timeline with one-click *Today* anchor, keyboard navigation, sticky
+     Operational + Availability + Team/Person bands, multi-item day cells (never truncating multiple
+     same-day events), and instant filtering by Team, Role, Manager, Country, Absence status, or
+     *Collisions/Warnings only*.
+
+- **R2 — Deploy schedule, 4-week team rotation & Deploy Lead assignment.**
+  Manage weekly (or custom-date) deploy slots with typed status (`deploy`, `no_deploy`,
+  `bugfix_only`, `freeze`), visible rationale/notes, a rotation generator for the 5+ participating
+  teams (defaulting to 4 deploys per team, editable per slot with shift/ripple support), and inline
+  `Deploy Lead` selection that ranks members of the active `Deploy Lead Team` by their actual
+  availability during that deploy week.
+
+- **R3 — Structured absences, split-team memberships & country holiday calendars.**
+  1. **Typed absence statuses:** `confirmed` (full vacation, `1.0` absence), `preliminary`
+     (tentative `?`/`(x)`, tracked separately in capacity), `half_day` (`0.5` absence),
+     `parental_leave` (`FL`, `1.0` absence), and `other_leave`, with drag-to-paint / range entry in
+     the UI.
+  2. **Team & role topology:** People have a primary role, optional manager, country/region code,
+     and `0..N` team memberships with explicit weights (e.g. `100 %` single team, or `50 % / 50 %`
+     for `Engage / Guide & Find` and `OtD / Platform`).
+  3. **Country holiday calendars:** Built-in + editable holiday sets per country/region (`SE`, `DE`,
+     `DK`, `NO`, `IN`, etc., plus school breaks as non-red informational bands). Swedish red days
+     render in the global Operations band while each employee's assigned country calendar
+     automatically marks them unavailable on their local public holidays without manual vacation
+     entries.
+
+- **R4 — Deterministic collision & readiness engine (in code).**
+  Computed server-side and tested as pure domain logic (honouring the principle behind
+  `home-server:ADR-026` — judgements are deterministic code, never guessed):
+  1. **`deploy_team_low_capacity`:** Active `Deploy Lead Team` developer or total availability on a
+     scheduled `deploy` / `bugfix_only` day falls below configurable threshold (showing both
+     *confirmed available* and *if preliminary absences happen*, e.g. `2.0–3.0 / 5.0`).
+  2. **`role_floor_breach`:** Global role availability (`Infra`, `Support`, `Developer`, or any
+     configured critical role) drops below its minimum floor on a workday or deploy day.
+  3. **`deploy_lead_missing_or_absent`:** A `deploy` within the upcoming planning horizon (default
+     28 days) has no `Deploy Lead` assigned, or its assigned `Deploy Lead` has an absence or local
+     public holiday on the deploy date or day after.
+  4. **`deploy_event_collision`:** A `deploy` lands on a Swedish public holiday, an active freeze
+     period, or overlaps a high-impact event (`EBP` / `CoroPak` release, `Innovation week`,
+     `Roadmap fusion`).
+  5. **`upcoming_reminder_or_deadline`:** Surfaces active HR/operational reminders (`reminder_date`
+     reached, `deadline_date` pending) as actionable banners linked to the affected stream (e.g.
+     *Summer Vacation Planning* linking straight to summer weeks with unconfirmed absences).
+
+- **R5 — First-class periods, reminders vs deadlines & recurring rules (`Target Content`).**
+  Events and process items support single dates, multi-day spans (`start_date`..`end_date`),
+  quarter/month process bands (`process_area`: `HR`, `WEB`, `EXTERNAL`, `HOLIDAY`), explicit
+  `reminder_date` + `deadline_date` pairs, `is_tentative` (`to be confirmed`), `owner_role`, and
+  annual recurrence templates (e.g. *"First weekday in March / October"*, *"4-week team rotation"*)
+  to bootstrap a new planning year in seconds.
+
+- **R6 — Lossless `Team Planning.xlsx` importer (with PII anonymizer) & exporter.**
+  1. **Import:** Accepts `Team Planning.xlsx` (and future workbooks following its 8-sheet layout),
+     parses people, split teams, roles, managers, all 917+ vacation columns (mapping `X`, `x`,
+     `(x)`, `(X)`, `x?`, `?`, `1/2 X`, `FL`, and inline foreign holiday labels into typed records),
+     `Deploy Schedule`, `Demo Schedule`, `Impacting Events` (collapsing consecutive identical
+     daily rows into single multi-day spans), `Public Holidays`, `HR Schedule`, and `Target Content`,
+     returning a dry-run preview report before commit.
+  2. **Deterministic PII anonymizer:** Option (forced **on** in public unauthenticated/sandbox mode,
+     selectable by admin) that deterministically maps person and manager names to realistic
+     synthetic names while preserving 100 % of teams, roles, holiday countries, absence shapes,
+     deploy rotations and collisions.
+  3. **Export:** Exports the current workspace back to a clean `.xlsx` workbook or JSON snapshot.
+
+- **R7 — Rich synthetic seed dataset in git (zero real PII).**
+  The repository ships with a realistic ~54-person synthetic organization across 12 teams (including
+  split-team UX/developers, 5 rotating deploy teams, multi-country staff in SE/DE/DK/NO/IN,
+  `Q1`–`Q4` annual wheel processes, summer/Christmas squeezes, and planted collision cases exercising
+  every `R4` rule) so `workplanner.ternstrom.net` demonstrates the full product immediately upon
+  opening.
+
+- **R8 — Hardened public HTTP & upload surface.**
+  Strict JSON/multipart body limits (max `5 MiB` upload), ZIP entry count and uncompressed byte
+  caps (anti-zip-bomb), pure data XML parsing (never evaluating formulas or macros), parameterized
+  queries via ORM, strict CSP / HSTS (without `includeSubDomains`) / `X-Content-Type-Options` /
+  `X-Frame-Options` headers on the `HTTPRoute`, per-IP write/import rate limiting inside the app in
+  addition to Cloudflare's edge, and zero outbound internet egress (`CiliumNetworkPolicy`).
+
+- **R9 — Full `home-server` cluster compliance (on `lab`).**
+  Non-root UID/GID `1001`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`,
+  `seccompProfile: RuntimeDefault`, `/health` readiness (`200` when DB query succeeds, `503` when
+  Postgres is down; TCP liveness so a DB restart does not crash-loop the app), structured JSON logs
+  to stdout without PII or secrets (`home-server:ADR-013`, `home-server:ADR-028`,
+  `home-server:ADR-034`), Postgres 16 on `scsi2` (`sync=standard`), SOPS-encrypted lab secret
+  (`home-server:ADR-017`, `home-server:ADR-018`), `CERT_HOSTS` + `k8s-probe.sh lab` coverage, and
+  `dns/ternstrom.net.zone` export kept in sync (`cloudflare-dns-drift`).
+
+---
+
+## 3. Decisions (all taken 2026-11-30)
+
+- **D1 — Product bar and PoC lifecycle (TAKEN 2026-11-30).**
+  `work-planner` is built as a **full-featured product showcase** (*"demo, men inte mvp"*), not a
+  stripped-down prototype, and runs **exclusively on the `lab` cluster (`talos-lab-01`)** as a PoC
+  (*"Undra om den kan gå på labbet och aldrig ta sig till prod, eftersom det är en poc"*). Production
+  (`talos-01`) is never touched unless a later plan explicitly promotes it.
+
+- **D2 — Personal data, repository visibility & visitor sandbox isolation (TAKEN 2026-11-30).**
+  - **Zero real personal data in git** (*"2, A"*): `MagTer/work-planner` is a **public** GitHub
+    repository under the standard `repo-baseline` ruleset. Synthetic seed data drives tests, CI and
+    the default canonical workspace.
+  - **Visitor sandboxes + passcode admin (*"1 a"*):**
+    1. Every visitor sees the canonical synthetic demo immediately with zero login wall.
+    2. Any visitor edit or `.xlsx` upload transparently forks an **ephemeral sandbox workspace** in
+       Postgres bound to an `HttpOnly; Secure; SameSite=Lax` cookie (`ttl = 24h`, capped at `50`
+       active sandboxes with LRU/TTL pruning). Visitor `.xlsx` imports **force the PII name
+       anonymizer on**, so real employee names never land in Postgres.
+    3. Mutating or resetting the canonical workspace (or toggling off the anonymizer) requires an
+       admin session unlocked with `WORKPLANNER_ADMIN_PASSWORD` (SOPS-encrypted in
+       `clusters/lab/secrets/work-planner.enc.yaml`).
+
+- **D3 — Initial release scope (TAKEN 2026-11-30).**
+  All capabilities (`R1`–`R9`) ship in the initial release (*"3, Allt"*): macro annual wheel + micro
+  operational timeline, deploy rotation & lead planning, smart collision/capacity warnings,
+  structured absence types + per-country holiday calendars, periods & reminder/deadline split, and
+  `.xlsx` import/export.
+
+- **D4 — Core language and database (TAKEN 2026-11-30).**
+  **TypeScript** across backend and frontend, backed by **PostgreSQL 16** (*"4, typescript och
+  Postgres"*), living in `MagTer/work-planner` and deployed via `home-server`.
+
+- **D5 — Concrete TypeScript & Postgres stack (TAKEN 2026-11-30, *"2 ok"*).**
+  Single repository `MagTer/work-planner` (`src/shared`, `src/server`, `src/client`) producing one
+  multi-stage Docker image (`node:22-alpine`, user `1001:1001`, port `8000`):
+  - **Shared (`src/shared`):** TypeScript types, Zod schemas, pure capacity/collision engine (`R4`),
+    recurrence helpers, and deterministic name anonymizer.
+  - **Backend (`src/server`):** **Fastify 5** + **Drizzle ORM** (`postgres.js`) with startup SQL
+    migrations guarded by `pg_advisory_lock`, Pino JSON logging, and bounded pure-TS ZIP/XML `.xlsx`
+    import/export (`fflate` + `fast-xml-parser`).
+  - **Frontend (`src/client`):** **React 19 + TypeScript + Vite + Tailwind CSS v4 + TanStack Query**,
+    interactive SVG **Årshjul** + sticky **Operational Timeline** and **Absence Grid**.
+  - **Tests & CI:** `vitest` (unit + Postgres integration), `playwright` E2E, SHA-pinned GitHub
+    Actions (`repo-baseline`) publishing `ghcr.io/magter/work-planner:<tag>`.
+
+- **D6 — Public `workplanner.ternstrom.net` routed to `lab` (TAKEN 2026-11-30, *"A"*).**
+  - Storage and compute on `talos-lab-01`: `"work-planner-pg" = { size = "2GiB" }` carved from the
+    existing `8 GiB` free on `scsi2` (`sync=standard`), preceded by a live RAM headroom check on
+    `talos-lab-01` and `pve-02` (`home-server:ADR-031`); `postgres:16.14-alpine` (`64Mi` req /
+    `256Mi` limit) + `work-planner` (`96Mi` req / `384Mi` limit); zero-world-egress
+    `CiliumNetworkPolicy`.
+  - Routing (`home-server:ADR-010`, `home-server:ADR-021`, `home-server:ADR-022`): set
+    `public_allowed = true` on `module "tunnel"` in `terraform/lab/main.tf` (documenting reliance on
+    `terraform/prod/edge.tf`'s zone-wide `ternstrom_ratelimit`), declare `workplanner.ternstrom.net`
+    (`auth: "public"`, `service: "http://cilium-gateway-public.gateway-infra.svc.cluster.local:80"`,
+    `reason` citing `work-planner:WORK-PLANNER-D1` and `work-planner:WORK-PLANNER-D6`) in
+    `terraform/lab/routes.auto.tfvars.json`, bind `HTTPRoute` (methods `GET`, `HEAD`, `POST`, `PUT`,
+    `PATCH`, `DELETE`, strict security headers, HSTS without `includeSubDomains`) to
+    `gateway-infra/public`, add `workplanner.ternstrom.net` to `CERT_HOSTS` (`ops-status.sh`), and
+    refresh `dns/ternstrom.net.zone` via `cloudflare-export.sh export ternstrom.net`.
+
+---
+
+## 4. Architecture & Data Model
+
+### 4.1 Request and network flow (`workplanner.ternstrom.net` → `lab`)
+
+```mermaid
+flowchart LR
+  User["Browser (Internet)"] --> CF["Cloudflare Edge (ternstrom.net TLS + 1500/10s Zone Rate Limit)"]
+  CF --> Tunnel["cloudflared (lab-k8s tunnel on talos-lab-01)"]
+  Tunnel --> GW["Cilium Gateway on lab (gateway-infra/public)"]
+  GW -->|"8000/TCP (CiliumNP: ingress only)"| App["work-planner Pod (Node 22 + Fastify + React SPA)"]
+  App -->|"5432/TCP (CiliumNP: app only, zero world egress)"| PG["work-planner-postgres StatefulSet"]
+  PG --> PV["Static local PV /var/mnt/work-planner-pg (talos-lab-01 scsi2 sync=standard)"]
+```
+
+### 4.2 Relational schema (`work_planner` database)
+
+| Table | Key columns & invariants | Replaces in Excel |
+|---|---|---|
+| `workspaces` | `id`, `slug` (`canonical` or random sandbox token), `name`, `is_canonical`, `expires_at`, `created_at` | Single shared workbook file |
+| `holiday_calendars` | `id`, `workspace_id`, `code` (`SE`, `DE`, `DK`, `NO`, `IN`, …), `name` | Implicit Swedish-only sheet + inline cell text |
+| `holiday_entries` | `id`, `calendar_id`, `start_date`, `end_date`, `name`, `kind` (`public_holiday`, `school_break`, `company_bridge`) | `Public Holidays` + colored empty/text cells in `Vacations` |
+| `teams` | `id`, `workspace_id`, `name`, `short_code`, `color`, `participates_in_deploy_rotation`, `rotation_order`, `min_devs_on_deploy` | `Vacations!B`, `Deploy Schedule!C` & `N` |
+| `people` | `id`, `workspace_id`, `display_name`, `role`, `manager_name`, `calendar_id`, `active` | `Vacations!A,C,D` |
+| `person_teams` | `person_id`, `team_id`, `weight` (`0.5` for `Engage / Guide & Find`, `1.0` default) | Slash-separated strings in `Vacations!B` |
+| `absences` | `id`, `person_id`, `start_date`, `end_date`, `status` (`confirmed`, `preliminary`, `half_day`, `parental_leave`, `other_leave`), `note` | 917 day columns in `Vacations` (`X`, `x`, `(x)`, `?`, `1/2 X`, `FL`) |
+| `role_capacity_rules` | `id`, `workspace_id`, `role`, `min_available_weekdays`, `min_available_deploy_days` | Hardcoded `Infra`, `Support`, `Developer` rows in `Overview!R12:R14` |
+| `deploy_slots` | `id`, `workspace_id`, `deploy_date`, `status` (`deploy`, `no_deploy`, `bugfix_only`, `freeze`), `lead_team_id`, `lead_person_id`, `comment` | `Deploy Schedule!A:E` + `Overview!R6:R8` |
+| `planning_items` | `id`, `workspace_id`, `stream` (`demo`, `impacting_event`, `hr`, `ceremony`, `freeze_window`, `release`), `process_area`, `title`, `start_date`, `end_date`, `reminder_date`, `deadline_date`, `is_tentative`, `owner_role`, `recurrence_rule`, `notes` | `Demo Schedule`, `Impacting Events`, `HR Schedule`, `Target Content` |
+
+### 4.3 Capacity & collision calculation (replacing `Overview` formulas)
+
+For each date $d$ and person $p$:
+- If $d$ falls in a `public_holiday` / `company_bridge` entry of $p$'s `holiday_calendar`:
+  `unavailable_confirmed(p, d) = 1.0` (with reason `holiday:<name>`).
+- Else from `absences` overlapping $d$:
+  - `confirmed`, `parental_leave`, `other_leave` → `unavailable_confirmed = 1.0`
+  - `half_day` → `unavailable_confirmed = 0.5`
+  - `preliminary` → `unavailable_preliminary = 1.0`
+- Team availability on date $d$ for team $T$:
+  $$\text{total}(T) = \sum_{p \in T} w_{p,T}, \quad \text{confirmed\_avail}(T, d) = \sum_{p \in T} w_{p,T}\,(1 - u_{\text{conf}}(p, d)), \quad \text{worst\_case\_avail}(T, d) = \sum_{p \in T} w_{p,T}\,(1 - \max(u_{\text{conf}}(p, d), u_{\text{prelim}}(p, d)))$$
+
+---
+
+## 5. Implementation Units & Milestones
+
+- **M1 — Repository baseline, domain core & lossless Excel bridge (`U1`–`U4`).**
+- **M2 — Full web UI (Årshjul + Operational Timeline + Sandbox/Admin safety) & release (`U5`–`U7`).**
+- **M3 — Lab cluster storage, public route & live PoC deployment at `workplanner.ternstrom.net` (`U8`).**
+
+| Unit | Where / Mode | Depends on | Deliverable & acceptance criteria |
+|---|---|---|---|
+| **U1** | `work-planner` (`chat`) | — | **Repository baseline & TypeScript/Fastify/Vite/Drizzle/Vitest scaffold.** Add SHA-pinned PR test workflow, Dependabot (`github-actions`, patch/minor) and `agent-review.yml` (`repo-baseline`: operator sets floor, `CLAUDE_CODE_OAUTH_TOKEN`, and ruleset, then PR adds `"review_path": "pr"`), plus working TypeScript workspace (`src/shared`, `src/server`, `src/client`) with green `npm test` and `tsc --noEmit`. |
+| **U2** | `work-planner` (`todo`) | `U1` | **Postgres schema, migrations, synthetic seed & REST API.** Drizzle schema + startup advisory-locked migrations, `/health` (`200` / `503`), workspace sandbox session middleware (`24h` TTL, max 50) + passcode admin auth (`D2`), CRUD endpoints for teams, people, split memberships, calendars, absences, deploy slots and planning items, plus the rich 54-person synthetic seed (`R7`). Integration-tested against real Postgres. |
+| **U3** | `work-planner` (`todo`) | `U2` | **Deterministic capacity, rotation & collision engine (`R2`, `R4`, `R5`).** Pure shared TypeScript module + API endpoints computing daily/weekly role availability, `Deploy Lead Team` capacity (confirmed vs preliminary), 4-deploy team rotation generator/shifter, Deploy Lead candidate ranker, reminder/deadline alerts, and all collision rules, with exhaustive unit tests (including every broken case from `F2`–`F5`). |
+| **U4** | `work-planner` (`todo`) | `U2` | **`Team Planning.xlsx` importer, deterministic PII anonymizer & `.xlsx` exporter (`R6`).** Bounded ZIP/XML parser handling shared strings, serial dates, multi-day row coalescing, vacation token classification (`X`/`x`/`(x)`/`?`/`1/2 X`/`FL`/foreign holidays), dry-run diff preview, forced-on public / toggleable admin name anonymizer, and `.xlsx`/JSON export. Tested against synthetic workbooks mirroring all 8 sheets of `Team Planning.xlsx`. |
+| **U5** | `work-planner` (`todo`) | `U2`, `U3`, `U4` | **Operational Micro View, Absence Grid & Deploy Planner UI (`R1`, `R2`, `R3`).** Sticky multi-stream timeline (`Operations`, `Collision Warnings`, `Active Deploy Team & Role Availability`, `HR`, `People/Absences`), *Jump to Today*, zoom levels (2w / 6w / quarter), drag-to-paint typed absences, multi-country holiday badges, inline `Deploy Lead` picker, and filter bar (team, role, manager, country, collisions only). |
+| **U6** | `work-planner` (`todo`) | `U2`, `U3` | **Macro Årshjul View & Period/Ceremony Manager (`R1`, `R5`).** Interactive SVG circular annual wheel + switchable 12-month quarterly swimlane view displaying HR cycles (`Q1`–`Q4`), release windows (`EBP`, `CoroPak`), deploy freeze windows, recurring ceremonies, reminder→deadline arcs, and click-through drill-down into the micro timeline for any segment or month. |
+| **U7** | `work-planner` (`todo`) | `U5`, `U6` | **Import/Sandbox UI, container hardening, Playwright E2E & `v0.1.0` release (`R8`, `R9`).** `.xlsx` import wizard with dry-run summary & anonymizer toggle, sandbox banner (*"Sandbox mode — Reset / Admin unlock"*), multi-stage `Dockerfile` (`UID 1001`, read-only rootfs compatible), Playwright E2E suite covering Årshjul → collision drill-down → absence edit → `.xlsx` import, tag `v0.1.0` (`release` skill) and verify digest on `ghcr.io/magter/work-planner`. |
+| **U8** | `home-server` (`chat`) | `U7` | **Deploy PoC on `talos-lab-01` at `workplanner.ternstrom.net` (`D1`, `D6`, `home-server:ADR-030`, `home-server:ADR-031`).** Verify live RAM headroom on `talos-lab-01` / `pve-02`; add `work-planner-pg` (`2GiB`, inside the `8 GiB` free on `scsi2`), `public_allowed = true` and `workplanner.ternstrom.net` (`auth: "public"`) in `terraform/lab` (applied from `ops`, followed by `cloudflare-export.sh export ternstrom.net`); add `clusters/base/work-planner/` + `clusters/lab/apps/work-planner/` + operator-encrypted `clusters/lab/secrets/work-planner.enc.yaml` + `CERT_HOSTS` entry (`clusters/prod/` untouched); pass `check-manifest-auth.py`, `cluster-admission-check.sh` and `backup-k8s-selftest.sh`; verify live `https://workplanner.ternstrom.net`, `k8s-probe.sh lab gate` & `path`, sandbox isolation, `.xlsx` import with anonymization, and Postgres restart recovery. Commits carry `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`. |
