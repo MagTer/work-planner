@@ -1,16 +1,43 @@
 // Workspace → `.xlsx` in the `Team Planning.xlsx` sheet layout (work-planner:WORK-PLANNER-R6.3),
 // so an exported workbook re-imports through `importTeamPlanning`. The JSON export is the
-// lossless one; this layout cannot hold, and so drops:
-// - country calendars other than the operations calendar (`Public Holidays` is one list);
-// - team membership weights other than an even split (`Team` is "A / B" text);
-// - absence notes on token statuses, and all but one status where absences overlap on a day
-//   (priority: confirmed, parental leave, other leave, half day, preliminary);
-// - role capacity rules and `minDevsOnDeploy` (the workbook has no place for them);
-// - `active: false` (Vacations has no such column; everyone re-imports as active);
-// - an other_leave note that reads as a token ("x", "FL", "?") re-imports as that token's status,
-//   and a team name containing "/" re-imports as two teams;
-// - the year of multi-day HR and ceremony items (Target Content holds month and day only;
-//   they re-import into one target year, so items spanning several years collapse);
+// lossless one. This list is meant to be complete: it was rewritten field by field against this
+// file and import.ts after the eleventh PR #7 review found the first version short. Through an
+// export and re-import, the layout drops or changes:
+//
+// Calendars and people
+// - every calendar but the operations calendar (`Public Holidays` is one list), and so every
+//   person's own calendar: everyone re-imports on the operations calendar;
+// - holiday kinds: an entry re-imports as `school_break` if its name contains "break"/"lov",
+//   else `public_holiday`, so `company_bridge` is lost;
+// - team membership weights other than an even split (`Team` is "A / B" text), and a team name
+//   containing "/" re-imports as two teams;
+// - `active: false` (Vacations has no such column);
+// - team colours, short codes, `rotationOrder` and `participatesInDeployRotation`, re-derived
+//   from the order teams appear in Deploy Schedule; `minDevsOnDeploy` and role capacity rules,
+//   which the workbook has no place for (re-import: 1, and none);
+//
+// Absences
+// - notes on token statuses; an other_leave note that reads as a token ("x", "FL", "?")
+//   re-imports as that token's status;
+// - all but one status where absences overlap on a day (priority: confirmed, parental leave,
+//   other leave, half day, preliminary);
+//
+// Planning items
+// - `reminderDate`, on every item (no sheet has a column for it);
+// - `deadlineDate`, except on single-day HR items and "Deployschema" events, which re-import
+//   with deadline = their date. A single-day HR item is written on `deadlineDate ?? startDate`,
+//   so its start moves to its deadline when the two differ. Multi-day HR items lose theirs, so
+//   `upcoming_reminder_or_deadline` stops firing for them after a round trip;
+// - `notes`, `ownerRole` and `recurrenceRule`, except on multi-day HR items and ceremonies
+//   (Target Content rows);
+// - `isTentative`, except on impacting events, releases and freeze windows;
+// - `processArea` and `stream`, re-derived from the sheet and the title: in Impacting Events a
+//   title containing "release" becomes `release`, one containing "Deployschema"/"deploy schedule"
+//   becomes `hr`, every other one `impacting_event`;
+// - the year of multi-day HR and ceremony items (Target Content holds month and day only; they
+//   re-import into one target year, so items spanning several years collapse);
+//
+// Size
 // - every day outside the export window (EXPORT_MAX_DAYS from the window start, which is no
 //   earlier than a year before the first deploy slot); a workspace over EXPORT_MAX_CELLS is
 //   refused with ExportTooLargeError rather than built.
@@ -63,8 +90,10 @@ const MONTH_NAMES = [
 
 function xmlEscape(s: string): string {
   return s
-    // Characters XML 1.0 cannot carry at all.
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
+    // Characters XML 1.0 cannot carry at all, lone surrogate halves included: written as UTF-8
+    // they are invalid, and the reader's strict decoder would refuse the whole part.
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

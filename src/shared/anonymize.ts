@@ -5,8 +5,9 @@
 // every upload, which lets anyone holding a list of candidate names link them back. Order
 // keeps the output stable for the same workbook and carries nothing derived from the name.
 //
-// Everything else — teams, roles, countries, absence shapes, rotations — passes through
-// untouched, so every collision the engine finds survives anonymization.
+// Team names (J10 in §7 of the plan), countries, absence shapes and rotations pass through
+// untouched, so every collision the engine finds survives anonymization. Roles and all other
+// free text go through `text()`.
 
 const FIRST_NAMES = [
   'Alma', 'Bertil', 'Cecilia', 'David', 'Edvin', 'Fanny', 'Gösta', 'Hedda', 'Ingvar', 'Jenny',
@@ -53,9 +54,12 @@ function escapeRegExp(s: string): string {
 
 /**
  * Builds an anonymizer over `names`, given in order of first appearance. Free text has full
- * names replaced, and single name parts too (two letters or more, whole words, case-sensitive,
- * so "Bo" is caught but the role "BO" is not), which scrubs a comment that names someone by
- * first name only. A part shared by two people maps to the first person's synthetic part.
+ * names and single name parts replaced (two letters or more, whole words, any letter case,
+ * hyphen pieces too, a glued possessive kept). The one exception: an all-caps match of three
+ * letters or fewer that is not the part's own spelling ("BO" for "Bo") is read as an acronym.
+ * A part shared by two people maps to the first person's synthetic part. A name part that is
+ * also an ordinary word ("Per") is replaced wherever it stands: over-scrubbing is the chosen
+ * side of that trade-off.
  *
  * A synthetic name is skipped when its first or last name equals any part of any real name in
  * the input. MEASURED 2026-11-30: without this, one synthetic name equalled a real person's

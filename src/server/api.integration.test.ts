@@ -916,10 +916,15 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
         '2026-12-18 info upcoming_reminder_or_deadline reminder_active',
       ]),
     );
-    // Freeze-status slots over Christmas ship nothing, so they collide with nothing.
-    expect(summary.filter((x) => x.startsWith('2026-12-22') || x.startsWith('2026-12-29'))).toEqual(
-      [],
-    );
+    // Freeze-status slots over Christmas ship nothing, so capacity and collision rules skip them.
+    // (Their lead is judged since I11; that rule's own tests cover it, not this seed by luck.)
+    expect(
+      summary.filter(
+        (x) =>
+          (x.startsWith('2026-12-22') || x.startsWith('2026-12-29')) &&
+          !x.includes('deploy_lead_missing_or_absent'),
+      ),
+    ).toEqual([]);
     // Today defaults to the server's Stockholm date; the range is bounded.
     expect((await app.inject({ method: 'GET', url: '/api/findings' })).statusCode).toBe(200);
     const tooLong = await app.inject({

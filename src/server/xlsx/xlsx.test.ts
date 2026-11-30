@@ -732,3 +732,16 @@ describe('tenth review of PR #7: names with glued suffixes and hyphens', () => {
     expect(code(() => readWorkbook(zip))).not.toMatch(/^other/);
   });
 });
+
+describe('eleventh review of PR #7', () => {
+  it('drops lone surrogate halves so the export still re-imports', () => {
+    const r = planToRecords(importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: false }));
+    r.planningItems.push({
+      id: 'item:surrogate', workspaceId: 'ws', stream: 'demo', processArea: null, title: 'Broken \uD800 title',
+      startDate: '2025-11-27', endDate: '2025-11-27', reminderDate: null, deadlineDate: null,
+      isTentative: false, ownerRole: null, recurrenceRule: null, notes: null,
+    });
+    const back = importTeamPlanning(readWorkbook(buildWorkbookXlsx(r)), { anonymize: false });
+    expect(back.planningItems.some((i) => i.title === 'Broken title')).toBe(true); // whitespace collapses on import
+  });
+});
