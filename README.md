@@ -13,3 +13,21 @@ replacing `Team Planning.xlsx`, built in TypeScript + PostgreSQL and deployed as
 
 - **Design & implementation plan:** [`docs/planning/WORK-PLANNER-DESIGN.md`](./docs/planning/WORK-PLANNER-DESIGN.md) (`key: WORK-PLANNER`, signed 2026-11-30).
 - **Zero real personal data in git:** this repository is public by design (`work-planner:WORK-PLANNER-D2`); tests, CI and the canonical demo run on deterministic synthetic seed data, and public `.xlsx` imports scrub personal names automatically.
+
+## Local development
+
+Requires Node.js 22+:
+
+```bash
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+npm run build
+```
+
+Run the API server and Vite dev server in separate terminals:
+
+```bash
+npm run dev:server
+npm run dev:client
+```
