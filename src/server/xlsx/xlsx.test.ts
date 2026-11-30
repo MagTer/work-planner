@@ -755,3 +755,18 @@ describe('twelfth review of PR #7', () => {
     expect(fake.toLowerCase().split(' ')).not.toContain(last.toLowerCase());
   });
 });
+
+describe('thirteenth review of PR #7', () => {
+  it('caps the export window at 9999-12-31 instead of comparing against "+010000"', () => {
+    const r = planToRecords(importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: false }));
+    r.deploySlots = [];
+    r.absences = [];
+    r.planningItems = [{
+      id: 'late', workspaceId: 'ws', stream: 'demo', processArea: null, title: 'Late demo',
+      startDate: '9998-06-01', endDate: '9998-06-01', reminderDate: null, deadlineDate: null,
+      isTentative: false, ownerRole: null, recurrenceRule: null, notes: null,
+    }];
+    const wb = readWorkbook(buildWorkbookXlsx(r));
+    expect(wb.sheets.get('Demo Schedule')!.maxRow).toBe(2);
+  });
+});

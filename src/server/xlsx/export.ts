@@ -211,7 +211,14 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
   ].sort()[0];
   const floor = firstSlot ? addDays(firstSlot, -365) : undefined;
   const winStart = earliest && floor && earliest < floor ? floor : earliest;
-  const winEnd = winStart ? addDays(winStart, EXPORT_MAX_DAYS - 1) : undefined;
+  // Capped at the last representable day: past it addDays yields "+010000-…", which sorts below
+  // every real date and silently emptied the export (thirteenth PR #7 review).
+  const LAST_DAY = '9999-12-31';
+  const winEnd = winStart
+    ? winStart > addDays(LAST_DAY, -(EXPORT_MAX_DAYS - 1))
+      ? LAST_DAY
+      : addDays(winStart, EXPORT_MAX_DAYS - 1)
+    : undefined;
   const latest = [
     ...ws.absences.map((a) => a.endDate),
     ...ws.deploySlots.map((s) => s.deployDate),
