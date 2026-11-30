@@ -1,8 +1,6 @@
 import { z } from 'zod';
 
-export const isoDateSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected ISO date YYYY-MM-DD');
+export const isoDateSchema = z.iso.date();
 
 export const absenceStatusSchema = z.enum([
   'confirmed',

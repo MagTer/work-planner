@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
@@ -19,8 +19,11 @@ export const DEFAULT_REDACT_PATHS = [
   'req.headers.authorization',
   'req.headers.cookie',
   'res.headers["set-cookie"]',
+  'password',
+  'token',
   '*.password',
   '*.token',
+  'req.body.password',
 ] as const;
 
 function defaultClientDir(): string {
@@ -75,7 +78,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   });
 
   const staticDir = options.staticDir ?? defaultClientDir();
-  if (existsSync(staticDir)) {
+  if (existsSync(join(staticDir, 'index.html'))) {
     app.register(fastifyStatic, {
       root: staticDir,
       prefix: '/',
@@ -88,7 +91,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         (request.method !== 'GET' && request.method !== 'HEAD') ||
         pathname === '/api' ||
         pathname.startsWith('/api/') ||
-        pathname === '/health'
+        pathname === '/health' ||
+        pathname.startsWith('/assets/')
       ) {
         return reply.code(404).send({ error: 'Not Found' });
       }

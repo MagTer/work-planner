@@ -60,7 +60,16 @@ describe('server scaffold routes', () => {
     await app.close();
   });
 
-  it('serves SPA fallback for GET pages and 404 for unknown /api or non-GET routes', async () => {
+  it('does not serve raw src/client source files when running uncompiled without index.html', async () => {
+    const app = buildApp({ logger: false });
+    const tsxRes = await app.inject({ method: 'GET', url: '/App.tsx' });
+    expect(tsxRes.statusCode).toBe(404);
+    const rootRes = await app.inject({ method: 'GET', url: '/' });
+    expect(rootRes.statusCode).toBe(404);
+    await app.close();
+  });
+
+  it('serves SPA fallback for GET pages and 404 for unknown /api, /assets, or non-GET routes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wp-static-'));
     try {
       writeFileSync(join(dir, 'index.html'), '<!doctype html><title>SPA</title>');
@@ -72,6 +81,9 @@ describe('server scaffold routes', () => {
 
       const apiRes = await app.inject({ method: 'GET', url: '/api/missing' });
       expect(apiRes.statusCode).toBe(404);
+
+      const assetRes = await app.inject({ method: 'GET', url: '/assets/missing.js' });
+      expect(assetRes.statusCode).toBe(404);
 
       const postRes = await app.inject({ method: 'POST', url: '/wheel' });
       expect(postRes.statusCode).toBe(404);

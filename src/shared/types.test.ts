@@ -9,8 +9,13 @@ import {
 } from './types.js';
 
 describe('shared domain schemas', () => {
-  it('accepts valid ISO dates and rejects invalid ones', () => {
+  it('accepts valid ISO calendar dates and rejects impossible or malformed ones', () => {
     expect(isoDateSchema.safeParse('2026-11-30').success).toBe(true);
+    expect(isoDateSchema.safeParse('2024-02-29').success).toBe(true);
+    expect(isoDateSchema.safeParse('2026-02-29').success).toBe(false);
+    expect(isoDateSchema.safeParse('2026-02-31').success).toBe(false);
+    expect(isoDateSchema.safeParse('2026-13-01').success).toBe(false);
+    expect(isoDateSchema.safeParse('0000-00-00').success).toBe(false);
     expect(isoDateSchema.safeParse('2026-1-3').success).toBe(false);
     expect(isoDateSchema.safeParse('not-a-date').success).toBe(false);
   });
