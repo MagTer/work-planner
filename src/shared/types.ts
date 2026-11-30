@@ -354,3 +354,49 @@ export const workspaceSnapshotSchema = z.object({
   planningItems: z.array(planningItemSchema),
 });
 export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>;
+
+// --- Capacity & collision engine requests (work-planner:WORK-PLANNER-U3) ---
+
+/** Longest range one capacity or findings request may cover, in days (two years, both ends). */
+export const ENGINE_MAX_RANGE_DAYS = 731;
+
+export const capacityQuerySchema = z
+  .object({
+    from: isoDateSchema,
+    to: isoDateSchema,
+    granularity: z.enum(['day', 'week']).default('day'),
+  })
+  .refine((d) => d.to >= d.from, { message: 'to must be on or after from', path: ['to'] });
+export type CapacityQuery = z.infer<typeof capacityQuerySchema>;
+
+export const findingsQuerySchema = z.object({
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+  today: isoDateSchema.optional(),
+  horizonDays: z.coerce.number().int().min(1).max(366).default(28),
+});
+export type FindingsQuery = z.infer<typeof findingsQuerySchema>;
+
+export const leadCandidatesQuerySchema = z.object({
+  /** Comma-separated role filter, e.g. `Developer,Infra`. */
+  roles: z
+    .string()
+    .max(400)
+    .optional()
+    .transform((v) =>
+      v
+        ? v
+            .split(',')
+            .map((r) => r.trim())
+            .filter((r) => r.length > 0)
+        : undefined,
+    ),
+});
+
+export const rotationRequestSchema = z.object({
+  anchorSlotId: uuidSchema,
+  teamId: uuidSchema,
+  position: z.number().int().min(1).max(52).default(1),
+  deploysPerTeam: z.number().int().min(1).max(52).default(4),
+});
+export type RotationRequestInput = z.infer<typeof rotationRequestSchema>;
