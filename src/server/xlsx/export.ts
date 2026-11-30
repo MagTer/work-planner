@@ -1,0 +1,288 @@
+// Workspace → `.xlsx` in the `Team Planning.xlsx` sheet layout (work-planner:WORK-PLANNER-R6.3),
+// so an exported workbook re-imports through `importTeamPlanning`. The JSON export is the
+// lossless one; this layout cannot hold, and so drops:
+// - country calendars other than the operations calendar (`Public Holidays` is one list);
+// - team membership weights other than an even split (`Team` is "A / B" text);
+// - absence notes on token statuses, and all but one status where absences overlap on a day
+//   (priority: confirmed, parental leave, other leave, half day, preliminary);
+// - role capacity rules and `minDevsOnDeploy` (the workbook has no place for them);
+// - the year of multi-day HR and ceremony items (Target Content holds month and day only;
+//   they re-import into one target year, so items spanning several years collapse);
+// - absences more than EXPORT_MAX_DAYS after the first exported day.
+// The output is byte-stable for the same records: fixed ZIP timestamps, no clock.
+
+import { zipSync, strToU8 } from 'fflate';
+import { addDays, eachDay, isoWeekLabel, dayOfWeek } from '../../shared/engine/dates.js';
+import type { AbsenceStatus, DeployStatus, WorkspaceSnapshot } from '../../shared/types.js';
+import { OPERATIONS_CALENDAR, SHEETS } from './import.js';
+import { columnLetters, isoDateToSerial } from './workbook.js';
+
+export type ExportRecords = Omit<WorkspaceSnapshot, 'session'>;
+
+/** Widest Vacations date range exported, in days (three years). */
+export const EXPORT_MAX_DAYS = 1096;
+
+type Cell = string | { date: string } | number | null;
+
+const STATUS_LABEL: Record<DeployStatus, string> = {
+  deploy: 'Deploy',
+  no_deploy: 'No Deploy',
+  bugfix_only: 'Bugfix only',
+  freeze: 'Freeze',
+};
+
+const ABSENCE_PRIORITY: AbsenceStatus[] = [
+  'confirmed',
+  'parental_leave',
+  'other_leave',
+  'half_day',
+  'preliminary',
+];
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+function xmlEscape(s: string): string {
+  return s
+    // Characters XML 1.0 cannot carry at all.
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function sheetXml(rows: Cell[][]): string {
+  const out: string[] = [];
+  rows.forEach((row, ri) => {
+    const cells: string[] = [];
+    row.forEach((cell, ci) => {
+      if (cell === null || cell === '') return;
+      const ref = `${columnLetters(ci + 1)}${ri + 1}`;
+      if (typeof cell === 'number') cells.push(`<c r="${ref}"><v>${cell}</v></c>`);
+      else if (typeof cell === 'object') cells.push(`<c r="${ref}" s="1"><v>${isoDateToSerial(cell.date)}</v></c>`);
+      else cells.push(`<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(cell)}</t></is></c>`);
+    });
+    if (cells.length) out.push(`<row r="${ri + 1}">${cells.join('')}</row>`);
+  });
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    `<sheetData>${out.join('')}</sheetData></worksheet>`
+  );
+}
+
+const STYLES =
+  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+  '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+  '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+  '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+  '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+  '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>' +
+  '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+  '</styleSheet>';
+
+function packWorkbook(sheets: Array<{ name: string; rows: Cell[][] }>): Uint8Array {
+  const files: Record<string, Uint8Array> = {};
+  const overrides = sheets
+    .map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+    )
+    .join('');
+  files['[Content_Types].xml'] = strToU8(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      `${overrides}</Types>`,
+  );
+  files['_rels/.rels'] = strToU8(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      '</Relationships>',
+  );
+  files['xl/workbook.xml'] = strToU8(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets>' +
+      sheets.map((s, i) => `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') +
+      '</sheets></workbook>',
+  );
+  files['xl/_rels/workbook.xml.rels'] = strToU8(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      sheets
+        .map(
+          (_, i) =>
+            `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`,
+        )
+        .join('') +
+      `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+      '</Relationships>',
+  );
+  files['xl/styles.xml'] = strToU8(STYLES);
+  sheets.forEach((s, i) => {
+    files[`xl/worksheets/sheet${i + 1}.xml`] = strToU8(sheetXml(s.rows));
+  });
+  return zipSync(files, { level: 6, mtime: new Date('2000-01-01T00:00:00Z') });
+}
+
+export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
+  const teamName = new Map(ws.teams.map((t) => [t.id, t.name]));
+  const personName = new Map(ws.people.map((p) => [p.id, p.displayName]));
+
+  // Deploy Schedule
+  const deploy: Cell[][] = [['Date', 'Status', 'Responsible Team', 'Responsible Person', 'Comment']];
+  for (const s of [...ws.deploySlots].sort((a, b) => a.deployDate.localeCompare(b.deployDate))) {
+    deploy.push([
+      { date: s.deployDate },
+      STATUS_LABEL[s.status],
+      s.leadTeamId ? (teamName.get(s.leadTeamId) ?? null) : null,
+      s.leadPersonId ? (personName.get(s.leadPersonId) ?? null) : null,
+      s.comment,
+    ]);
+  }
+
+  // Vacations
+  // The grid also spans planning items, so a 1 January inside it fixes the year that
+  // month-only Target Content rows re-import into.
+  const spanDates = [
+    ...ws.absences.flatMap((a) => [a.startDate, a.endDate]),
+    ...ws.deploySlots.map((s) => s.deployDate),
+    ...ws.planningItems.flatMap((i) => [i.startDate, i.endDate]),
+  ].sort();
+  const first = spanDates[0];
+  const lastWanted = spanDates[spanDates.length - 1];
+  const days =
+    first && lastWanted
+      ? eachDay(first, lastWanted < addDays(first, EXPORT_MAX_DAYS - 1) ? lastWanted : addDays(first, EXPORT_MAX_DAYS - 1))
+      : [];
+  const opsCal = ws.calendars.find((c) => c.code === OPERATIONS_CALENDAR.code);
+  const holidayOn = (d: string) =>
+    opsCal?.entries.find((e) => e.startDate <= d && d <= e.endDate)?.name ?? null;
+
+  const vac: Cell[][] = [
+    ['Week', null, null, null, ...days.map((d) => (dayOfWeek(d) === 1 ? Number(isoWeekLabel(d).slice(6)) : null))],
+    [null, null, null, null, ...days.map((d) => ({ date: d }))],
+    [null, null, null, null, ...days.map((d) => WEEKDAYS[dayOfWeek(d)]!)],
+    ['Break/holiday', null, null, null, ...days.map(holidayOn)],
+    ['What/Who', 'Team', 'Role', 'Manager'],
+  ];
+  const dayIndex = new Map(days.map((d, i) => [d, i]));
+  const absencesByPerson = new Map<string, typeof ws.absences>();
+  for (const a of ws.absences) {
+    absencesByPerson.set(a.personId, [...(absencesByPerson.get(a.personId) ?? []), a]);
+  }
+  for (const p of ws.people) {
+    const teams = [...p.teams]
+      // Stable: equal weights keep the person's own order ("Beta / Alpha" stays as written).
+      .sort((a, b) => b.weight - a.weight)
+      .map((t) => teamName.get(t.teamId))
+      .filter((n): n is string => !!n);
+    const row: Cell[] = [p.displayName, teams.join(' / ') || null, p.role, p.managerName];
+    const best = new Map<number, { rank: number; token: string }>();
+    for (const a of absencesByPerson.get(p.id) ?? []) {
+      const rank = ABSENCE_PRIORITY.indexOf(a.status);
+      const token =
+        a.status === 'confirmed' ? 'x'
+        : a.status === 'preliminary' ? '(x)'
+        : a.status === 'half_day' ? '1/2 X'
+        : a.status === 'parental_leave' ? 'FL'
+        : (a.note?.trim() || 'Other leave');
+      for (const d of eachDay(a.startDate, a.endDate)) {
+        const i = dayIndex.get(d);
+        if (i === undefined) continue;
+        const cur = best.get(i);
+        if (!cur || rank < cur.rank) best.set(i, { rank, token });
+      }
+    }
+    for (const [i, { token }] of best) row[4 + i] = token;
+    vac.push(row);
+  }
+
+  const byStart = [...ws.planningItems].sort(
+    (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title),
+  );
+
+  // Demo Schedule
+  const demo: Cell[][] = [['Date', 'Status']];
+  for (const it of byStart.filter((i) => i.stream === 'demo')) {
+    for (const d of eachDay(it.startDate, it.endDate)) demo.push([{ date: d }, it.title]);
+  }
+
+  // Impacting Events: one row per day, as the workbook keeps them (F3).
+  const events: Cell[][] = [['Date', 'Event', 'Status']];
+  for (const it of byStart.filter((i) => ['impacting_event', 'release', 'freeze_window'].includes(i.stream))) {
+    const marks = [
+      ...(it.stream === 'freeze_window' ? ['freeze window'] : []),
+      ...(it.isTentative ? ['to be confirmed'] : []),
+    ];
+    for (const d of eachDay(it.startDate, it.endDate)) {
+      events.push([{ date: d }, it.title, marks.join('; ') || null]);
+    }
+  }
+
+  // Public Holidays: the operations calendar, one row per day.
+  const holidays: Cell[][] = [['Date', 'Holiday']];
+  for (const e of [...(opsCal?.entries ?? [])].sort((a, b) => a.startDate.localeCompare(b.startDate))) {
+    for (const d of eachDay(e.startDate, e.endDate)) holidays.push([{ date: d }, e.name]);
+  }
+
+  // HR Schedule holds single-day deadlines; multi-day HR items and ceremonies go to Target Content.
+  const hr: Cell[][] = [['Date', 'Deadline']];
+  const target: Cell[][] = [[
+    'Process', 'Area', 'Overview Category', 'Activity', 'Start', 'End',
+    'Friendly period', 'Deviation/note', 'Owner role/chair', 'Comment',
+  ]];
+  for (const it of byStart) {
+    if (it.stream === 'hr' && it.startDate === it.endDate) {
+      hr.push([{ date: it.deadlineDate ?? it.startDate }, it.title]);
+    } else if (it.stream === 'hr' || it.stream === 'ceremony') {
+      // A month alone means its first day (start) or last day (end); any other day is written
+      // as "March 2", which the importer reads back.
+      const month = (iso: string) => MONTH_NAMES[Number(iso.slice(5, 7)) - 1]!;
+      const day = (iso: string) => Number(iso.slice(8, 10));
+      const lastDay = (iso: string) =>
+        new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)), 0)).getUTCDate();
+      const startCell = day(it.startDate) === 1 ? month(it.startDate) : `${month(it.startDate)} ${day(it.startDate)}`;
+      const endCell =
+        day(it.endDate) === lastDay(it.endDate) ? month(it.endDate) : `${month(it.endDate)} ${day(it.endDate)}`;
+      target.push([
+        it.processArea ?? null,
+        it.stream === 'hr' ? 'People Management' : 'Ceremonies',
+        it.stream === 'hr' ? 'HR Schedule' : 'N/A',
+        it.title,
+        startCell,
+        endCell,
+        it.recurrenceRule,
+        it.notes,
+        it.ownerRole,
+        null,
+      ]);
+    }
+  }
+
+  return packWorkbook([
+    { name: SHEETS.deploy, rows: deploy },
+    { name: SHEETS.vacations, rows: vac },
+    { name: SHEETS.demo, rows: demo },
+    { name: SHEETS.events, rows: events },
+    { name: SHEETS.holidays, rows: holidays },
+    { name: SHEETS.hr, rows: hr },
+    { name: SHEETS.target, rows: target },
+  ]);
+}
+
+/** Lossless snapshot: every record of the workspace, as the API serves it. */
+export function buildJsonExport(ws: ExportRecords, workspaceName: string) {
+  return { format: 'work-planner/v1' as const, workspace: { name: workspaceName }, ...ws };
+}

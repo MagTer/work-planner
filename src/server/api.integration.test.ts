@@ -7,6 +7,7 @@ import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { workspaces } from './db/schema.js';
 import { ensureCanonicalWorkspace, resetCanonicalWorkspace } from './db/seed.js';
+import { buildFixtureWorkbook, FIXTURE_NAMES } from './xlsx/__fixtures__/teamPlanning.js';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const REQUIRE_DB_TESTS = process.env.REQUIRE_DB_TESTS === '1';
@@ -1072,5 +1073,151 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     ).json<WorkspaceSnapshot>();
     // Apply must have seen the edit and put the slot back on the rotation's team.
     expect(after.deploySlots.find((s) => s.id === target.id)!.leadTeamId).toBe(plannedTeamId);
+  });
+
+  it('imports Team Planning workbooks with forced anonymization into a sandbox and exports them back (work-planner:WORK-PLANNER-U4)', async () => {
+    await resetCanonicalWorkspace(dbHandle.db);
+    // A fresh app: the earlier tests spend the shared login limiter.
+    const xApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 10,
+      rateLimits: { loginMaxPerWindow: 5, writeMaxPerWindow: 200, forkMaxPerWindow: 20, importMaxPerWindow: 30 },
+    });
+    const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const fixture = Buffer.from(buildFixtureWorkbook());
+    const upload = (url: string, payload: Buffer, cookie?: string) =>
+      xApp.inject({
+        method: 'POST',
+        url,
+        headers: { 'content-type': XLSX, ...(cookie ? { cookie } : {}) },
+        payload,
+      });
+    const leaks = (text: string) =>
+      FIXTURE_NAMES.flatMap((n) => [n, ...n.split(' ')]).filter((p) =>
+        new RegExp(`(?<![\\p{L}\\p{N}])${p}(?![\\p{L}\\p{N}])`, 'u').test(text),
+      );
+
+    try {
+      // Preview: parses and reports, writes nothing, forks nothing, names already scrubbed.
+      const preview = await upload('/api/import/xlsx', fixture);
+      expect(preview.statusCode).toBe(200);
+      expect(preview.headers['set-cookie']).toBeUndefined();
+      const report = preview.json<{ mode: string; report: { anonymized: boolean; counts: { people: number; absences: number } } }>();
+      expect(report.mode).toBe('preview');
+      expect(report.report.anonymized).toBe(true);
+      expect(report.report.counts).toMatchObject({ people: 7, absences: 7 });
+      expect(leaks(preview.body)).toEqual([]);
+
+      // A visitor may not switch the anonymizer off; refused, not silently overridden.
+      const plainVisitor = await upload('/api/import/xlsx?anonymize=false', fixture);
+      expect(plainVisitor.statusCode).toBe(403);
+      expect(plainVisitor.json<{ code: string }>().code).toBe('anonymizer_required');
+
+      // Hostile and wrong uploads.
+      const doctype = await upload('/api/import/xlsx', Buffer.from(buildFixtureWorkbook({ doctype: true })));
+      expect(doctype.statusCode).toBe(400);
+      expect(doctype.json<{ code: string }>().code).toBe('xml_doctype');
+      const tooBig = await upload('/api/import/xlsx', Buffer.alloc(5 * 1024 * 1024 + 1));
+      expect(tooBig.statusCode).toBe(413);
+      const notXlsx = await xApp.inject({
+        method: 'POST',
+        url: '/api/import/xlsx',
+        headers: { 'content-type': 'application/json' },
+        payload: { file: 'nope' },
+      });
+      expect(notXlsx.statusCode).toBe(415);
+      const crossOrigin = await xApp.inject({
+        method: 'POST',
+        url: '/api/import/xlsx',
+        headers: { 'content-type': XLSX, origin: 'https://evil.example' },
+        payload: fixture,
+      });
+      expect(crossOrigin.statusCode).toBe(403);
+
+      // Commit as a visitor: a sandbox is forked and replaced; canonical keeps its 54 people.
+      const commit = await upload('/api/import/xlsx?mode=commit', fixture);
+      expect(commit.statusCode).toBe(200);
+      expect(commit.headers['x-sandbox-forked']).toBe('true');
+      const cookie = extractCookieHeader(commit.headers['set-cookie'], 'wp_sandbox')!;
+      const sandboxRes = await xApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } });
+      const sandbox = sandboxRes.json<WorkspaceSnapshot>();
+      expect(sandbox.people).toHaveLength(7);
+      expect(sandbox.teams.map((t) => t.name).sort()).toEqual(['Alpha', 'Beta', 'Gamma']);
+      expect(sandbox.calendars.map((c) => c.code)).toEqual(['SE']);
+      expect(leaks(sandboxRes.body)).toEqual([]);
+      const canonical = (await xApp.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+      expect(canonical.people).toHaveLength(54);
+
+      // The engine runs on imported data.
+      const findings = await xApp.inject({
+        method: 'GET',
+        url: '/api/findings?from=2025-10-27&to=2025-12-12&today=2025-11-01',
+        headers: { cookie },
+      });
+      expect(findings.statusCode).toBe(200);
+      expect(findings.json<Evaluation>().unknowns).toEqual([]);
+
+      // Export the sandbox and import the export: the same records come back.
+      const xlsx = await xApp.inject({ method: 'GET', url: '/api/export.xlsx', headers: { cookie } });
+      expect(xlsx.statusCode).toBe(200);
+      expect(xlsx.headers['content-type']).toBe(XLSX);
+      const reimport = await upload('/api/import/xlsx', xlsx.rawPayload, cookie);
+      expect(reimport.json<{ report: { counts: unknown } }>().report.counts).toEqual(
+        report.report.counts,
+      );
+      const json = await xApp.inject({ method: 'GET', url: '/api/export.json', headers: { cookie } });
+      expect(json.json<{ format: string; people: unknown[] }>()).toMatchObject({ format: 'work-planner/v1' });
+      expect(json.json<{ people: unknown[] }>().people).toHaveLength(7);
+
+      // Admin: may preview without the anonymizer, but never write real names to canonical.
+      const login = await xApp.inject({ method: 'POST', url: '/api/admin/login', payload: { password: ADMIN_PASS } });
+      const adminCookie = extractCookieHeader(login.headers['set-cookie'], 'wp_admin')!;
+      const adminPreview = await upload('/api/import/xlsx?anonymize=false', fixture, adminCookie);
+      expect(adminPreview.statusCode).toBe(200);
+      expect(adminPreview.json<{ report: { anonymized: boolean } }>().report.anonymized).toBe(false);
+      // Into the admin's own sandbox, real names are allowed (D2: the admin may switch it off).
+      const adminSandbox = await upload(
+        '/api/import/xlsx?mode=commit&anonymize=false',
+        fixture,
+        `${cookie}; ${adminCookie}`,
+      );
+      expect(adminSandbox.statusCode).toBe(200);
+      const adminSandboxBody = (
+        await xApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+      ).body;
+      expect(leaks(adminSandboxBody)).toEqual(expect.arrayContaining(['Bo Exempel']));
+      const adminCanonical = await upload('/api/import/xlsx?mode=commit&anonymize=false', fixture, adminCookie);
+      expect(adminCanonical.statusCode).toBe(403);
+      const canonicalAfter = (await xApp.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+      expect(canonicalAfter.people).toHaveLength(54);
+    } finally {
+      await xApp.close();
+    }
+
+    // R8: per-IP import budget.
+    const limited = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 10,
+      rateLimits: { importMaxPerWindow: 1 },
+    });
+    try {
+      const send = () =>
+        limited.inject({ method: 'POST', url: '/api/import/xlsx', headers: { 'content-type': XLSX }, payload: fixture });
+      expect((await send()).statusCode).toBe(200);
+      const second = await send();
+      expect(second.statusCode).toBe(429);
+      expect(second.headers['retry-after']).toBeTruthy();
+    } finally {
+      await limited.close();
+    }
   });
 });

@@ -1,0 +1,386 @@
+import { strToU8, zipSync } from 'fflate';
+import { describe, expect, it } from 'vitest';
+import { createNameAnonymizer, syntheticName } from '../../shared/anonymize.js';
+import { buildFixtureWorkbook, FIXTURE_NAMES } from './__fixtures__/teamPlanning.js';
+import { buildWorkbookXlsx, type ExportRecords } from './export.js';
+import {
+  classifyVacationToken,
+  coalesceDates,
+  importTeamPlanning,
+  parseMonthDay,
+  type ImportPlan,
+} from './import.js';
+import {
+  columnIndex,
+  columnLetters,
+  readWorkbook,
+  serialToIsoDate,
+  XLSX_LIMITS,
+  XlsxError,
+} from './workbook.js';
+
+function code(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    return e instanceof XlsxError ? e.code : `other: ${String(e)}`;
+  }
+  return 'none';
+}
+
+/** Every name part of the fixture as a whole word, Unicode-aware. */
+function leakedNames(text: string): string[] {
+  const parts = new Set(FIXTURE_NAMES.flatMap((n) => [n, ...n.split(/\s+/)]));
+  return [...parts].filter((p) =>
+    new RegExp(`(?<![\\p{L}\\p{N}])${p}(?![\\p{L}\\p{N}])`, 'u').test(text),
+  );
+}
+
+describe('workbook reader (R8: bounded, data only)', () => {
+  it('converts column letters and Excel serial dates', () => {
+    expect(columnIndex('A')).toBe(1);
+    expect(columnIndex('AO')).toBe(41);
+    expect(columnIndex('AIK')).toBe(921);
+    expect(columnLetters(921)).toBe('AIK');
+    expect(serialToIsoDate(45953)).toBe('2025-10-23');
+    expect(serialToIsoDate(46022.75)).toBe('2025-12-31');
+    expect(serialToIsoDate(48)).toBeNull(); // the real workbook's AO2
+    expect(serialToIsoDate(0, true)).toBe('1904-01-01');
+  });
+
+  it('reads shared strings, rich-text runs, cached formula values and absolute part paths', () => {
+    const wb = readWorkbook(buildFixtureWorkbook());
+    expect(wb.sheetOrder).toEqual([
+      'Overview', 'Deploy Schedule', 'Vacations', 'Demo Schedule',
+      'Impacting Events', 'Public Holidays', 'HR Schedule', 'Target Content',
+    ]);
+    const vac = wb.sheets.get('Vacations')!;
+    expect(vac.cells.get('1:1')).toEqual({ kind: 'string', value: 'JUMP TO TODAY' });
+    expect(wb.sheets.get('Overview')!.cells.get('2:1')).toEqual({ kind: 'string', value: '#N/A' });
+  });
+
+  it('refuses a DOCTYPE before parsing (entity expansion)', () => {
+    expect(code(() => readWorkbook(buildFixtureWorkbook({ doctype: true })))).toBe('xml_doctype');
+  });
+
+  it('refuses non-ZIP input, oversized uploads, too many entries and bomb-like ratios', () => {
+    expect(code(() => readWorkbook(strToU8('not a zip')))).toBe('invalid_zip');
+    expect(code(() => readWorkbook(new Uint8Array(XLSX_LIMITS.maxUploadBytes + 1)))).toBe('too_large');
+
+    const many: Record<string, Uint8Array> = {};
+    for (let i = 0; i <= XLSX_LIMITS.maxEntries; i++) many[`junk/${i}.txt`] = strToU8('x');
+    expect(code(() => readWorkbook(zipSync(many, { level: 0 })))).toBe('too_many_entries');
+
+    // 8 MiB of one repeated byte deflates ~1000x: a sheet part that small must be refused.
+    const bomb = zipSync({ 'xl/worksheets/sheet1.xml': new Uint8Array(8 * 1024 * 1024).fill(65) }, { level: 9 });
+    expect(bomb.byteLength).toBeLessThan(XLSX_LIMITS.maxUploadBytes);
+    expect(code(() => readWorkbook(bomb))).toBe('compression_ratio');
+
+    expect(code(() => readWorkbook(zipSync({ 'hello.txt': strToU8('hi') })))).toBe('not_a_workbook');
+  });
+});
+
+describe('vacation tokens and date runs (F3, F4.1)', () => {
+  it('classifies every token measured in the real workbook', () => {
+    const s = (t: string) => classifyVacationToken(t).status;
+    expect(['x', 'X', 'x '].map(s)).toEqual(['confirmed', 'confirmed', 'confirmed']);
+    expect(['(x)', '(X)', 'x?', '?'].map(s)).toEqual(Array(4).fill('preliminary'));
+    expect(s('1/2 X')).toBe('half_day');
+    expect(s('FL')).toBe('parental_leave');
+    expect(classifyVacationToken('Whit Monday')).toEqual({
+      status: 'other_leave',
+      note: 'Whit Monday',
+      label: true,
+    });
+  });
+
+  it('joins consecutive days, and weekend gaps only when asked', () => {
+    const days = ['2025-10-31', '2025-10-27', '2025-11-03', '2025-10-28'];
+    expect(coalesceDates(days, false)).toEqual([
+      ['2025-10-27', '2025-10-28'],
+      ['2025-10-31', '2025-10-31'],
+      ['2025-11-03', '2025-11-03'],
+    ]);
+    expect(coalesceDates(days, true)).toEqual([
+      ['2025-10-27', '2025-10-28'],
+      ['2025-10-31', '2025-11-03'],
+    ]);
+  });
+
+  it('reads Target Content month cells in English and Swedish', () => {
+    expect(parseMonthDay('January')).toEqual({ month: 1, day: null });
+    expect(parseMonthDay('Mars 2nd')).toEqual({ month: 3, day: 2 });
+    expect(parseMonthDay('October 1st')).toEqual({ month: 10, day: 1 });
+    expect(parseMonthDay('Q1')).toBeNull();
+  });
+});
+
+describe('importTeamPlanning on the synthetic workbook', () => {
+  const wb = readWorkbook(buildFixtureWorkbook());
+  const plan = importTeamPlanning(wb, { anonymize: false });
+  const codes = plan.report.warnings.map((w) => w.code);
+
+  it('takes people, split teams and the rotation order from Vacations and Deploy Schedule', () => {
+    expect(plan.people.map((p) => p.displayName)).toEqual([
+      'Ada Testsson', 'Bo Exempel', 'Cia Prov', 'Doro Fiktiv', 'Eva Låtsas', 'Fia Påhitt', 'Gus Dummy',
+    ]);
+    expect(plan.people.find((p) => p.displayName === 'Doro Fiktiv')!.teams).toEqual([
+      { name: 'Beta', weight: 0.5 },
+      { name: 'Alpha', weight: 0.5 },
+    ]);
+    expect(plan.teams.map((t) => [t.name, t.rotationOrder, t.participatesInDeployRotation])).toEqual([
+      ['Alpha', 1, true],
+      ['Beta', 2, true],
+      ['Gamma', 3, true],
+    ]);
+    expect(plan.report.warnings).toContainEqual({ code: 'person_without_team', sheet: 'Vacations', count: 2 });
+    expect(codes).toEqual(expect.arrayContaining(['no_country_column', 'min_devs_defaulted', 'no_role_floors']));
+  });
+
+  it('restores the non-date in the date row instead of dropping that day (measured AO2)', () => {
+    expect(plan.report.warnings).toContainEqual({
+      code: 'date_cell_inferred',
+      sheet: 'Vacations',
+      count: 1,
+      values: ['AO2'],
+    });
+    expect(plan.absences.filter((a) => a.startDate === '2025-11-28').map((a) => a.status).sort()).toEqual([
+      'confirmed',
+      'half_day',
+    ]);
+  });
+
+  it('turns day cells into typed, coalesced absences', () => {
+    expect(plan.absences.map((a) => [a.personName, a.startDate, a.endDate, a.status, a.note])).toEqual([
+      ['Bo Exempel', '2025-10-27', '2025-11-03', 'confirmed', null],
+      ['Bo Exempel', '2025-11-28', '2025-11-28', 'confirmed', null],
+      ['Cia Prov', '2025-11-10', '2025-11-13', 'preliminary', null],
+      ['Cia Prov', '2025-11-28', '2025-11-28', 'half_day', null],
+      ['Doro Fiktiv', '2025-12-01', '2025-12-03', 'parental_leave', null],
+      ['Eva Låtsas', '2025-11-17', '2025-11-17', 'other_leave', 'Carnival Monday'],
+      ['Eva Låtsas', '2025-11-18', '2025-11-18', 'confirmed', null],
+    ]);
+    expect(plan.report.vacationCells).toEqual({
+      confirmed: 8,
+      preliminary: 4,
+      half_day: 1,
+      parental_leave: 3,
+      other_leave: 1,
+    });
+    expect(plan.report.warnings).toContainEqual({
+      code: 'vacation_label',
+      sheet: 'Vacations',
+      count: 1,
+      values: ['Carnival Monday'],
+    });
+  });
+
+  it('maps deploy statuses, keeps comments and reports status-less rows', () => {
+    expect(plan.deploySlots.map((s) => [s.deployDate, s.status, s.leadTeamName, s.leadPersonName, s.comment])).toEqual([
+      ['2025-10-28', 'deploy', 'Alpha', 'Bo Exempel', null],
+      ['2025-11-04', 'deploy', 'Alpha', null, null],
+      ['2025-11-11', 'no_deploy', 'Beta', null, 'Vacation pause'],
+      ['2025-11-18', 'bugfix_only', 'Beta', null, 'Bugfix only'],
+      ['2025-11-25', 'deploy', 'Gamma', null, null],
+      ['2025-12-02', 'deploy', 'Gamma', null, null],
+      ['2025-12-09', 'deploy', 'Alpha', null, null],
+    ]);
+    expect(plan.report.warnings).toContainEqual({
+      code: 'unknown_deploy_status',
+      sheet: 'Deploy Schedule',
+      count: 1,
+      values: ['(empty)'],
+    });
+    expect(plan.report.warnings).toContainEqual({ code: 'ignored_cells', sheet: 'Deploy Schedule', count: 4 });
+  });
+
+  it('collapses per-day event rows into spans and keeps same-day events apart (F3)', () => {
+    const items = plan.planningItems.map((i) => [i.stream, i.title, i.startDate, i.endDate, i.isTentative, i.deadlineDate]);
+    expect(items).toEqual(
+      expect.arrayContaining([
+        ['impacting_event', 'Roadmap Sync #1', '2025-11-17', '2025-11-19', false, null],
+        ['release', 'Vendor 1.2 Release', '2025-11-25', '2025-11-25', false, null],
+        ['impacting_event', 'Partner Briefing', '2025-11-25', '2025-11-25', true, null],
+        ['impacting_event', 'Dev Meet #2 (preliminary)', '2025-12-04', '2025-12-04', true, null],
+        ['hr', 'Deployschema for Christmas Holidays', '2025-11-06', '2025-11-06', false, '2025-11-06'],
+        ['hr', 'Self evaluation', '2025-11-14', '2025-11-14', false, '2025-11-14'],
+        ['demo', 'Demo', '2025-11-26', '2025-11-26', false, null],
+      ]),
+    );
+    expect(plan.calendars).toEqual([
+      {
+        code: 'SE',
+        name: 'Sweden (SE)',
+        entries: [
+          { startDate: '2025-11-01', endDate: '2025-11-01', name: 'All Saints’ Day', kind: 'public_holiday' },
+          { startDate: '2025-11-24', endDate: '2025-11-28', name: 'Sport Break', kind: 'school_break' },
+        ],
+      },
+    ]);
+  });
+
+  it('places Target Content months in the target year and skips rows held elsewhere', () => {
+    expect(plan.report.targetYear).toBe(2026);
+    const tc = plan.planningItems
+      .filter((i) => ['Target setting', 'Evaluate performance', 'Knowledge fika', 'Ops review with Bo'].includes(i.title))
+      .map((i) => [i.title, i.stream, i.startDate, i.endDate, i.recurrenceRule]);
+    expect(tc).toEqual(
+      expect.arrayContaining([
+        ['Target setting', 'hr', '2026-01-01', '2026-03-31', 'Q1'],
+        ['Evaluate performance', 'hr', '2026-10-01', '2027-01-31', 'Q4'],
+        ['Knowledge fika', 'ceremony', '2026-01-01', '2026-12-31', 'Weekly'],
+        ['Ops review with Bo', 'ceremony', '2026-03-02', '2026-03-02', 'Yearly'],
+      ]),
+    );
+    expect(plan.planningItems.some((i) => i.title === 'Vendor spring release')).toBe(false);
+    expect(plan.report.warnings.filter((w) => w.code === 'target_content_represented_elsewhere').map((w) => w.row)).toEqual([5, 6]);
+    expect(plan.report.warnings).toContainEqual({ code: 'target_content_without_period', sheet: 'Target Content', row: 7 });
+    expect(importTeamPlanning(wb, { anonymize: false, targetYear: 2030 }).planningItems.find((i) => i.title === 'Target setting')!.startDate).toBe('2030-01-01');
+  });
+});
+
+describe('anonymizer (R6.2, D2)', () => {
+  it('assigns unique synthetic names by order, never from the name itself', () => {
+    const names = Array.from({ length: 2000 }, (_, i) => syntheticName(i));
+    expect(new Set(names).size).toBe(2000);
+    const a = createNameAnonymizer(['Zed One', 'Amy Two']);
+    const b = createNameAnonymizer(['Amy Two', 'Zed One']);
+    expect(a.name('Zed One')).toBe(syntheticName(0));
+    expect(b.name('Zed One')).toBe(syntheticName(1));
+    expect(a.name('Amy Two')).toBe(b.name('Zed One'));
+  });
+
+  it('never hands out a synthetic name sharing a name part with anyone in the upload', () => {
+    // MEASURED 2026-11-30: one synthetic name equalled a real full name in the real workbook.
+    const realLookalike = syntheticName(0);
+    const [first, last] = realLookalike.split(' ');
+    const an = createNameAnonymizer([realLookalike, `Someone ${last}`, `${first} Else`]);
+    const out = [an.name(realLookalike), an.name(`Someone ${last}`), an.name(`${first} Else`)];
+    for (const n of out) {
+      expect(n.split(' ')).not.toContain(first);
+      expect(n.split(' ')).not.toContain(last);
+    }
+    expect(new Set(out).size).toBe(3);
+  });
+
+  it('scrubs full names and name parts in free text, in one pass', () => {
+    const an = createNameAnonymizer(['Bo Exempel', 'Åsa Öberg']);
+    const [bo, asa] = [syntheticName(0), syntheticName(1)];
+    expect(an.text('Ops review with Bo; owner {Bo Exempel}; BO stays')).toBe(
+      `Ops review with ${bo.split(' ')[0]}; owner {${bo}}; BO stays`,
+    );
+    // Unicode word boundaries: "Åsa" inside "Åsaberg" is not a name.
+    expect(an.text('Åsa and Åsaberg')).toBe(`${asa.split(' ')[0]} and Åsaberg`);
+  });
+
+  it('leaves no real name anywhere in an anonymized import', () => {
+    const plan = importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: true });
+    expect(leakedNames(JSON.stringify(plan))).toEqual([]);
+    expect(plan.report.anonymized).toBe(true);
+    expect(plan.report.namesReplaced).toBeGreaterThan(FIXTURE_NAMES.length);
+    // Shapes survive: same people count, same absences, same rotation.
+    const plain = importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: false });
+    expect(plan.absences.map((a) => [a.startDate, a.endDate, a.status])).toEqual(
+      plain.absences.map((a) => [a.startDate, a.endDate, a.status]),
+    );
+    expect(plan.deploySlots.map((s) => s.leadTeamName)).toEqual(plain.deploySlots.map((s) => s.leadTeamName));
+  });
+});
+
+/** ImportPlan → the records the API would load after commit, with readable fake ids. */
+function planToRecords(plan: ImportPlan): ExportRecords {
+  const ws = 'ws';
+  const teamId = (n: string | null) => (n ? `team:${n}` : null);
+  const personId = (n: string | null) => (n ? `person:${n}` : null);
+  return {
+    teams: plan.teams.map((t) => ({ id: teamId(t.name)!, workspaceId: ws, ...t })),
+    people: plan.people.map((p) => ({
+      id: personId(p.displayName)!,
+      workspaceId: ws,
+      displayName: p.displayName,
+      role: p.role,
+      managerName: p.managerName,
+      calendarId: `cal:${p.calendarCode}`,
+      active: true,
+      teams: p.teams.map((t) => ({ teamId: teamId(t.name)!, weight: t.weight })),
+    })),
+    calendars: plan.calendars.map((c) => ({
+      id: `cal:${c.code}`,
+      workspaceId: ws,
+      code: c.code,
+      name: c.name,
+      entries: c.entries.map((e, i) => ({ id: `hol:${i}`, calendarId: `cal:${c.code}`, ...e })),
+    })),
+    absences: plan.absences.map((a, i) => ({
+      id: `abs:${i}`,
+      personId: personId(a.personName)!,
+      startDate: a.startDate,
+      endDate: a.endDate,
+      status: a.status,
+      note: a.note,
+    })),
+    roleCapacityRules: [],
+    deploySlots: plan.deploySlots.map((s, i) => ({
+      id: `slot:${i}`,
+      workspaceId: ws,
+      deployDate: s.deployDate,
+      status: s.status,
+      leadTeamId: teamId(s.leadTeamName),
+      leadPersonId: personId(s.leadPersonName),
+      comment: s.comment,
+    })),
+    planningItems: plan.planningItems.map((it, i) => ({ id: `item:${i}`, workspaceId: ws, ...it })),
+  };
+}
+
+describe('export (R6.3)', () => {
+  const original = importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: false });
+  const bytes = buildWorkbookXlsx(planToRecords(original));
+  const again = importTeamPlanning(readWorkbook(bytes), { anonymize: false });
+
+  it('is byte-stable for the same records', () => {
+    expect(buildWorkbookXlsx(planToRecords(original))).toEqual(bytes);
+  });
+
+  it('round-trips people, absences, deploys, events, holidays and demos through the workbook layout', () => {
+    expect(again.people).toEqual(original.people);
+    expect(again.teams.map((t) => [t.name, t.rotationOrder])).toEqual(original.teams.map((t) => [t.name, t.rotationOrder]));
+    expect(again.absences).toEqual(original.absences);
+    // The status-less row is not a slot, so nothing about it can come back.
+    expect(again.deploySlots).toEqual(original.deploySlots);
+    expect(again.calendars).toEqual(original.calendars);
+    const key = (p: ImportPlan) =>
+      p.planningItems
+        .map((i) => [i.stream, i.title, i.startDate, i.endDate, i.isTentative].join('|'))
+        .sort();
+    expect(key(again)).toEqual(key(original));
+    expect(again.report.targetYear).toBe(original.report.targetYear);
+  });
+
+  it('round-trips freeze windows and deploy statuses the real workbook never used', () => {
+    const records = planToRecords(original);
+    records.deploySlots[1]!.status = 'freeze';
+    records.planningItems.push({
+      id: 'item:freeze',
+      workspaceId: 'ws',
+      stream: 'freeze_window',
+      processArea: 'HOLIDAY',
+      title: 'Christmas freeze',
+      startDate: '2025-12-20',
+      endDate: '2026-01-06',
+      reminderDate: null,
+      deadlineDate: null,
+      isTentative: false,
+      ownerRole: null,
+      recurrenceRule: null,
+      notes: null,
+    });
+    const back = importTeamPlanning(readWorkbook(buildWorkbookXlsx(records)), { anonymize: false });
+    expect(back.deploySlots[1]!.status).toBe('freeze');
+    expect(back.planningItems.find((i) => i.title === 'Christmas freeze')).toMatchObject({
+      stream: 'freeze_window',
+      startDate: '2025-12-20',
+      endDate: '2026-01-06',
+    });
+  });
+});

@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2, U3]
+units_done: [U1, U2, U3, U4]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -406,3 +406,42 @@ Not in `U3`: expanding `recurrence_rule` templates into a new planning year (`R5
 deliverable names reminder/deadline alerts only. Recurrence belongs with the period manager in
 `U6` unless the operator says otherwise.
 
+---
+
+## 7. `U4` importer and exporter — interpretations and measurements (2026-11-30)
+
+**Measured against the real `Team Planning.xlsx` (local only, never in git), anonymizer on:** 54
+people, 12 teams (5 in rotation), 392 absences from 1,751 day cells (1,719 confirmed, 21
+preliminary, 1 half day, 2 parental leave, 8 text labels), 112 deploy slots (93 deploy, 18
+no_deploy, 1 bugfix_only), 35 holiday entries and 102 planning items. Exporting that import and
+importing the export gave the same counts. No real name, and no part of one, occurs in the
+anonymized preview, the sandbox workspace or the unzipped export. A first measurement found one
+synthetic name equal to a real person's full name, and several synthetic first or last names
+equal to real ones. The anonymizer now skips any synthetic name that shares a part with a name
+in the upload; after that change, the count was zero. Synthetic names are assigned by order of
+appearance, never derived from the real name.
+
+Two workbook defects found on the way:
+- `Vacations!AO2` holds `48` where 2025-11-28 belongs. Two people's cells for that day were
+  silently dropped until the importer learned to restore a non-date between two dates exactly two
+  days apart (warning `date_cell_inferred`).
+- `Deploy Schedule` has 6 dated rows (114–119) without a status. They are skipped and reported
+  (`unknown_deploy_status`), never guessed. The `122 rows` in §1 came from the sheet's declared
+  dimension `A1:P123`; 118 rows actually carry a date.
+
+None of the choices below was decided by the operator. Each is open to reversal.
+
+| # | Choice | Inferred from |
+|---|---|---|
+| J1 | The workbook has no country column, so everyone is placed on the `SE` calendar. Foreign holiday names typed into vacation cells (`Carnival Monday`, `Whit Monday` …) are imported as `other_leave` with the name as note, so availability equals what the workbook showed. | Assigning a country from labels was rejected: `Whit Monday` is a holiday in DE, DK and NO alike. |
+| J2 | Absence and event day-runs join across weekends; holiday runs do not. | Vacations are marked on weekdays; a Mon–Fri week plus the next Monday is one absence. |
+| J3 | `Deploy` with comment *Bugfix only* → `bugfix_only`; `No Deploy` → `no_deploy`. Comments such as *X-Mas break* or *Vacation pause* are kept as text, not turned into `freeze`. | The workbook has only the two status values. |
+| J4 | Rotation order is the order teams first appear in *Responsible Team*, not the side list in column N (which reads *Gulde & Find* and *OtD?*). | Measured in the real sheet. |
+| J5 | Rotating teams get `minDevsOnDeploy = 1`. No role floors are imported (warnings `min_devs_defaulted`, `no_role_floors`). | The workbook holds neither. |
+| J6 | Impacting Events: a title with *release* → `release`; *Deployschema* → an `hr` deadline; *(preliminary)* or *to be confirmed* → tentative. | `F1.3`, `F5`. |
+| J7 | Target Content months are placed in a target year. By default that is the first 1 January among the Vacations dates (2026 for the real file), and a period that ends in an earlier month wraps into the next year. Rows in categories another sheet holds with real dates (deploy, Impacting Events, Demo Schedule) are skipped, so collisions are not counted twice. Rows without any month are skipped and reported. | Measured: CoroPak and Skills days appeared twice before the skip. |
+| J8 | An admin may import without the anonymizer only into their own sandbox. Into the canonical workspace, which every visitor sees without login, it is refused (403). | Stricter than `D2`, which lets an admin switch the anonymizer off but does not name the target. Please confirm. |
+| J9 | The upload is the raw workbook body (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), not multipart. | One file per request; no multipart parser dependency. |
+
+The `.xlsx` export follows the same sheet layout, and what that layout cannot hold is listed
+at the top of `src/server/xlsx/export.ts`. The JSON export is lossless.

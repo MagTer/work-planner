@@ -13,6 +13,7 @@ import {
   ENGINE_MAX_RANGE_DAYS,
   evaluateFindings,
   findingsQuerySchema,
+  importQuerySchema,
   leadCandidatesQuerySchema,
   planRotation,
   rankLeadCandidates,
@@ -37,6 +38,7 @@ import {
   updateTeamSchema,
   upsertRoleCapacityRuleSchema,
   uuidSchema,
+  XLSX_CONTENT_TYPE,
 } from '../../shared/index.js';
 import {
   ADMIN_COOKIE_NAME,
@@ -61,6 +63,10 @@ import {
   teams,
 } from '../db/schema.js';
 import { resetCanonicalWorkspace } from '../db/seed.js';
+import { replaceWorkspaceContents } from '../xlsx/commit.js';
+import { buildJsonExport, buildWorkbookXlsx } from '../xlsx/export.js';
+import { ImportError, importTeamPlanning } from '../xlsx/import.js';
+import { readWorkbook, XLSX_LIMITS, XlsxError } from '../xlsx/workbook.js';
 import {
   buildSessionInfo,
   deleteSandboxById,
@@ -85,6 +91,7 @@ export interface ApiPluginOptions {
     loginMaxPerWindow?: number;
     writeMaxPerWindow?: number;
     forkMaxPerWindow?: number;
+    importMaxPerWindow?: number;
   };
 }
 
@@ -167,6 +174,9 @@ function handleApiError(err: unknown, reply: FastifyReply) {
   if (err instanceof ApiHttpError) {
     return reply.code(err.statusCode).send({ error: err.message });
   }
+  if (err instanceof XlsxError || err instanceof ImportError) {
+    return reply.code(400).send({ error: err.message, code: err.code });
+  }
   if (err instanceof RotationError) {
     return reply
       .code(err.code === 'anchor_slot_not_found' ? 404 : 400)
@@ -210,6 +220,20 @@ export function registerApiRoutes(
     maxRequests: options.rateLimits?.writeMaxPerWindow ?? 120,
     windowMs: 60 * 1000,
   });
+
+  // R8: imports parse up to 5 MiB of untrusted ZIP/XML each, so they get their own, tighter
+  // budget on top of the write limiter.
+  const importLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.importMaxPerWindow ?? 10,
+    windowMs: 10 * 60 * 1000,
+  });
+
+  // Raw workbook bytes, not multipart: one file per request, nothing else in the body.
+  app.addContentTypeParser(
+    [XLSX_CONTENT_TYPE, 'application/octet-stream'],
+    { parseAs: 'buffer', bodyLimit: XLSX_LIMITS.maxUploadBytes },
+    (_request, body, done) => done(null, body),
+  );
 
   const forkLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.forkMaxPerWindow ?? 5,
@@ -1518,6 +1542,71 @@ export function registerApiRoutes(
     } catch (err) {
       return handleApiError(err, reply);
     }
+  });
+
+  // --- .xlsx import & export (work-planner:WORK-PLANNER-U4) ---
+
+  function uploadBytes(request: FastifyRequest): Uint8Array {
+    const body = request.body;
+    if (!(body instanceof Buffer) || body.byteLength === 0) {
+      throw new ApiHttpError(415, `Send the workbook as ${XLSX_CONTENT_TYPE}`);
+    }
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+
+  app.post('/api/import/xlsx', async (request, reply) => {
+    try {
+      if (!enforceSameOrigin(request, reply)) return;
+      const limit = importLimiter.check(clientIpKey(request));
+      if (!limit.allowed) {
+        reply.header('Retry-After', String(limit.retryAfterSec));
+        return reply.code(429).send({ error: 'Too many imports' });
+      }
+      const query = importQuerySchema.parse(request.query);
+      // D2: a visitor's import is always anonymized. Asking otherwise is refused, not ignored.
+      if (!query.anonymize && !isAdminRequest(request)) {
+        return reply
+          .code(403)
+          .send({ error: 'Only an admin may import without anonymization', code: 'anonymizer_required' });
+      }
+      const plan = importTeamPlanning(readWorkbook(uploadBytes(request)), {
+        anonymize: query.anonymize,
+        targetYear: query.targetYear,
+      });
+      if (query.mode === 'preview') {
+        return reply.code(200).send({ mode: 'preview', report: plan.report });
+      }
+      return await withWriteContext(request, reply, async (ctx) => {
+        // The canonical workspace is shown to every visitor without login: real names never go
+        // there, admin or not (inferred, not decided: see §7 of the plan).
+        if (!query.anonymize && ctx.workspace.isCanonical) {
+          throw new ApiHttpError(403, 'Unanonymized imports are refused for the public canonical workspace');
+        }
+        await db.transaction(async (tx) => {
+          await replaceWorkspaceContents(tx, ctx.workspace.id, plan);
+        });
+        return { status: 200, body: { mode: 'commit', report: plan.report } };
+      });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.get('/api/export.json', async (request, reply) => {
+    const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+    const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+    reply.header('Content-Disposition', 'attachment; filename="work-planner.json"');
+    return buildJsonExport(records, workspace.name);
+  });
+
+  app.get('/api/export.xlsx', async (request, reply) => {
+    const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+    const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+    const bytes = buildWorkbookXlsx(records);
+    return reply
+      .header('Content-Type', XLSX_CONTENT_TYPE)
+      .header('Content-Disposition', 'attachment; filename="work-planner.xlsx"')
+      .send(Buffer.from(bytes));
   });
 
   // --- Planning Items CRUD ---
