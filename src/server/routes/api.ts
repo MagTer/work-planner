@@ -200,6 +200,11 @@ function handleApiError(err: unknown, reply: FastifyReply) {
       .code(409)
       .send({ error: 'Referenced resource cannot be removed or does not exist' });
   }
+  // Invalid date/time values (22007, 22008) are input errors; the importer refuses them first,
+  // this keeps any that slip past from surfacing as a 500.
+  if (pgCode === '22007' || pgCode === '22008') {
+    return reply.code(400).send({ error: 'Invalid date value' });
+  }
   if (pgCode === '23514') {
     return reply.code(400).send({ error: 'Constraint check failed' });
   }

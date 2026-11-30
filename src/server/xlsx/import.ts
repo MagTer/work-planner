@@ -17,7 +17,7 @@ import type {
   PlanningStream,
   ProcessArea,
 } from '../../shared/types.js';
-import { columnLetters, getCell, serialToIsoDate, type CellValue, type Sheet, type Workbook } from './workbook.js';
+import { columnLetters, getCell, rowEntries, rowNumbers, serialToIsoDate, type CellValue, type Sheet, type Workbook } from './workbook.js';
 
 export const SHEETS = {
   deploy: 'Deploy Schedule',
@@ -120,8 +120,15 @@ function str(v: CellValue | undefined): string | null {
 function dateOf(v: CellValue | undefined, date1904: boolean): string | null {
   if (!v) return null;
   if (v.kind === 'number') return serialToIsoDate(v.value, date1904);
-  if (v.kind === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.value.trim())) return v.value.trim();
+  if (v.kind === 'string' && isRealIsoDate(v.value.trim())) return v.value.trim();
   return null;
+}
+
+/** `YYYY-MM-DD` naming a day that exists (2025-02-30 and 2025-13-45 do not). */
+function isRealIsoDate(t: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return false;
+  const d = new Date(`${t}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === t;
 }
 
 function findSheet(wb: Workbook, name: string): Sheet | undefined {
@@ -132,8 +139,8 @@ function findSheet(wb: Workbook, name: string): Sheet | undefined {
 
 /** Column index of the first header cell in `row` whose text starts with one of `labels`. */
 function headerColumn(sheet: Sheet, row: number, labels: string[]): number | null {
-  for (let c = 1; c <= sheet.maxCol; c++) {
-    const t = str(getCell(sheet, row, c))?.toLowerCase();
+  for (const [c, v] of rowEntries(sheet, row)) {
+    const t = str(v)?.toLowerCase();
     if (t && labels.some((l) => t.startsWith(l))) return c;
   }
   return null;
@@ -266,7 +273,8 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   if (!vac) throw new ImportError('vacations_missing', 'The workbook has no Vacations sheet');
 
   let headerRow = 0;
-  for (let r = 1; r <= Math.min(vac.maxRow, 50); r++) {
+  for (const r of rowNumbers(vac)) {
+    if (r > 50) break;
     const b = str(getCell(vac, r, 2))?.toLowerCase();
     const c = str(getCell(vac, r, 3))?.toLowerCase();
     if (b === 'team' && c === 'role') {
@@ -281,9 +289,10 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   // The date row is the row above the header with the most date serials from column E on.
   let dateRow = 0;
   let best = 0;
-  for (let r = 1; r < headerRow; r++) {
+  for (const r of rowNumbers(vac)) {
+    if (r >= headerRow) break;
     let n = 0;
-    for (let c = 5; c <= vac.maxCol; c++) if (getCell(vac, r, c)?.kind === 'number') n++;
+    for (const [c, v] of rowEntries(vac, r)) if (c >= 5 && v.kind === 'number') n++;
     if (n > best) {
       best = n;
       dateRow = r;
@@ -291,9 +300,15 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   }
   const dateByCol = new Map<number, string>();
   if (dateRow) {
-    for (let c = 5; c <= vac.maxCol; c++) {
-      const d = dateOf(getCell(vac, dateRow, c), wb.date1904);
+    const dateRowCells = rowEntries(vac, dateRow).filter(([c]) => c >= 5);
+    for (const [c, v] of dateRowCells) {
+      const d = dateOf(v, wb.date1904);
       if (d) dateByCol.set(c, d);
+    }
+    // Cells per column below the header, counted once over the cells that exist.
+    const filledInColumn = new Map<number, number>();
+    for (const r of rowNumbers(vac, headerRow + 1)) {
+      for (const [c] of rowEntries(vac, r)) filledInColumn.set(c, (filledInColumn.get(c) ?? 0) + 1);
     }
     // The date row is one column per consecutive day. A cell in it that is not a date, between
     // two dates exactly two days apart, can only be the day between them. MEASURED 2026-11-30:
@@ -301,15 +316,15 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     // that day were dropped with no trace.
     const repaired: string[] = [];
     let unreadable = 0;
-    for (let c = 6; c < vac.maxCol; c++) {
-      if (dateByCol.has(c) || !getCell(vac, dateRow, c)) continue;
+    for (const [c] of dateRowCells) {
+      if (dateByCol.has(c)) continue;
       const before = dateByCol.get(c - 1);
       const after = dateByCol.get(c + 1);
       if (before && after && addDays(before, 2) === after) {
         dateByCol.set(c, addDays(before, 1));
         repaired.push(`${columnLetters(c)}${dateRow}`);
       } else {
-        for (let r = headerRow + 1; r <= vac.maxRow; r++) if (getCell(vac, r, c)) unreadable++;
+        unreadable += filledInColumn.get(c) ?? 0;
       }
     }
     if (repaired.length) {
@@ -329,7 +344,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   }
   const rawPeople: RawPerson[] = [];
   const seenNames = new Set<string>();
-  for (let r = headerRow + 1; r <= vac.maxRow; r++) {
+  for (const r of rowNumbers(vac, headerRow + 1)) {
     const name = str(getCell(vac, r, 1));
     if (!name || seenNames.has(name)) continue;
     seenNames.add(name);
@@ -367,7 +382,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     const seenDates = new Set<string>();
     const unknownStatuses = new Set<string>();
     let unknownStatusRows = 0;
-    for (let r = 2; r <= dep.maxRow; r++) {
+    for (const r of rowNumbers(dep, 2)) {
       const rawDate = getCell(dep, r, cDate);
       if (!rawDate) continue;
       const date = dateOf(rawDate, wb.date1904);
@@ -423,9 +438,20 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   // ---- Teams ----
   const teamNames: string[] = [...rotationOrder];
   for (const p of rawPeople) for (const t of p.teams) if (!teamNames.includes(t)) teamNames.push(t);
+  // Team names pass the anonymizer too (a team may be named after a person), are cut to the
+  // column width, and stay unique after both.
+  const teamOutByRaw = new Map<string, string>();
+  for (const raw of teamNames) {
+    const base = (textOut(raw) ?? raw).slice(0, 96);
+    let out = base;
+    for (let i = 2; [...teamOutByRaw.values()].includes(out); i++) out = `${base} ${i}`;
+    teamOutByRaw.set(raw, out);
+  }
+  const teamOut = (raw: string | null) => (raw === null ? null : teamOutByRaw.get(raw)!);
   const codes = new Set<string>();
-  const teams: ImportPlan['teams'] = teamNames.map((name, i) => {
-    const order = rotationOrder.indexOf(name);
+  const teams: ImportPlan['teams'] = teamNames.map((raw, i) => {
+    const order = rotationOrder.indexOf(raw);
+    const name = teamOut(raw)!;
     return {
       name,
       shortCode: shortCodeFor(name, codes),
@@ -444,7 +470,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     role: p.role,
     managerName: p.manager ? nameOut(p.manager) : null,
     calendarCode: OPERATIONS_CALENDAR.code,
-    teams: p.teams.map((t) => ({ name: t, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),
+    teams: p.teams.map((t) => ({ name: teamOut(t)!, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),
   }));
   if (people.length) warn(ctx, { code: 'no_country_column', sheet: SHEETS.vacations, count: people.length });
 
@@ -454,8 +480,10 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   const labelCounts = new Map<string, number>();
   for (const p of rawPeople) {
     const byKey = new Map<string, { token: VacationToken; dates: string[] }>();
-    for (const [col, date] of dateByCol) {
-      const raw = getCell(vac, p.row, col);
+    // Only this person's own cells: O(cells), not O(people × date columns).
+    for (const [col, raw] of rowEntries(vac, p.row)) {
+      const date = dateByCol.get(col);
+      if (!date) continue;
       const text = raw ? (raw.kind === 'string' ? raw.value : str(raw)) : null;
       if (!text || !text.trim()) continue;
       const token = classifyVacationToken(text);
@@ -501,7 +529,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     return {
       deployDate: s.date,
       status: s.status,
-      leadTeamName: s.team,
+      leadTeamName: teamOut(s.team),
       leadPersonName: lead,
       comment: textOut(s.comment),
     };
@@ -531,7 +559,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
 
   const demo = findSheet(wb, SHEETS.demo);
   if (demo) {
-    for (let r = 2; r <= demo.maxRow; r++) {
+    for (const r of rowNumbers(demo, 2)) {
       const d = dateOf(getCell(demo, r, 1), wb.date1904);
       if (!d) {
         if (getCell(demo, r, 1)) warn(ctx, { code: 'unparseable_date', sheet: SHEETS.demo, row: r });
@@ -547,7 +575,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   const ev = findSheet(wb, SHEETS.events);
   if (ev) {
     const groups = new Map<string, { dates: string[]; tentative: boolean; freeze: boolean; notes: Set<string> }>();
-    for (let r = 2; r <= ev.maxRow; r++) {
+    for (const r of rowNumbers(ev, 2)) {
       const title = str(getCell(ev, r, 2));
       const rawDate = getCell(ev, r, 1);
       if (!title || !rawDate) continue;
@@ -602,7 +630,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
 
   const hr = findSheet(wb, SHEETS.hr);
   if (hr) {
-    for (let r = 2; r <= hr.maxRow; r++) {
+    for (const r of rowNumbers(hr, 2)) {
       const title = str(getCell(hr, r, 2));
       const rawDate = getCell(hr, r, 1);
       if (!title || !rawDate) continue;
@@ -623,7 +651,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   const hol = findSheet(wb, SHEETS.holidays);
   if (hol) {
     const byName = new Map<string, string[]>();
-    for (let r = 2; r <= hol.maxRow; r++) {
+    for (const r of rowNumbers(hol, 2)) {
       const name = str(getCell(hol, r, 2));
       const rawDate = getCell(hol, r, 1);
       if (!name || !rawDate) continue;
@@ -672,7 +700,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     const cNote = col(['deviation'], 8);
     const cOwner = col(['owner'], 9);
     const cComment = col(['comment'], 10);
-    for (let r = 2; r <= tc.maxRow; r++) {
+    for (const r of rowNumbers(tc, 2)) {
       const title = str(getCell(tc, r, cActivity));
       if (!title) continue;
       const category = str(getCell(tc, r, cCategory)) ?? '';
@@ -694,6 +722,10 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       const wraps = end.month < first.month || (end.month === first.month && (end.day ?? 31) < (first.day ?? 1));
       const endYear = wraps ? targetYear + 1 : targetYear;
       const endDate = isoOf(endYear, end.month, end.day ?? lastDayOfMonth(endYear, end.month));
+      if (!isRealIsoDate(startDate) || !isRealIsoDate(endDate)) {
+        warn(ctx, { code: 'unparseable_date', sheet: SHEETS.target, row: r });
+        continue;
+      }
 
       const process = (str(getCell(tc, r, cProcess)) ?? '').toUpperCase();
       const area = str(getCell(tc, r, cArea)) ?? '';

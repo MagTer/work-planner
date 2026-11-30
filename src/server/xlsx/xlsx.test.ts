@@ -384,3 +384,75 @@ describe('export (R6.3)', () => {
     });
   });
 });
+
+/** A minimal workbook from raw sheet XML, for hostile-shape tests. */
+function rawWorkbook(sheets: Record<string, string>): Uint8Array {
+  const names = Object.keys(sheets);
+  const files: Record<string, Uint8Array> = {
+    'xl/workbook.xml': strToU8(
+      `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names
+        .map((n, i) => `<sheet name="${n}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`)
+        .join('')}</sheets></workbook>`,
+    ),
+    'xl/_rels/workbook.xml.rels': strToU8(
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names
+        .map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/s${i + 1}.xml"/>`)
+        .join('')}</Relationships>`,
+    ),
+  };
+  names.forEach((n, i) => {
+    files[`xl/worksheets/s${i + 1}.xml`] = strToU8(
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheets[n]}</sheetData></worksheet>`,
+    );
+  });
+  return zipSync(files);
+}
+
+const inl = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+const VAC_HEADER = `<row r="2"><c r="E2"><v>45953</v></c><c r="F2"><v>45954</v></c></row><row r="5">${inl('A5', 'What/Who')}${inl('B5', 'Team')}${inl('C5', 'Role')}${inl('D5', 'Manager')}</row>`;
+
+describe('hostile workbook shapes (review of PR #7)', () => {
+  it('refuses cell coordinates beyond Excel limits instead of looping up to them', () => {
+    const farCol = rawWorkbook({ Vacations: `${VAC_HEADER}<row r="6">${inl('ZZZZZZZZZZ6', 'x')}</row>` });
+    expect(code(() => readWorkbook(farCol))).toBe('cell_out_of_range');
+    const farRow = rawWorkbook({ Vacations: `${VAC_HEADER}<row r="1000000000000">${inl('A1000000000000', 'x')}</row>` });
+    expect(code(() => readWorkbook(farRow))).toBe('cell_out_of_range');
+  });
+
+  it('costs time in proportion to the cells present, not their coordinates', () => {
+    // A far corner within Excel's limits, plus 3,000 names against 16,000 date columns:
+    // a row × column loop is 48 million lookups; a cell loop is ~19,000.
+    const dates = Array.from({ length: 16000 }, (_, i) => `<c r="${columnLetters(5 + i)}2"><v>${45953 + i}</v></c>`).join('');
+    const people = Array.from({ length: 3000 }, (_, i) => `<row r="${6 + i}">${inl(`A${6 + i}`, `P${i}`)}${inl(`C${6 + i}`, 'Developer')}</row>`).join('');
+    const wb = rawWorkbook({
+      Vacations: `<row r="2">${dates}</row><row r="5">${inl('A5', 'What/Who')}${inl('B5', 'Team')}${inl('C5', 'Role')}</row>${people}<row r="1048576">${inl('XFD1048576', 'x')}</row>`,
+      'Deploy Schedule': `<row r="1">${inl('A1', 'Date')}</row><row r="1048576">${inl('XFD1048576', 'x')}</row>`,
+    });
+    const t0 = performance.now();
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    expect(performance.now() - t0).toBeLessThan(3000);
+    expect(plan.people).toHaveLength(3000);
+  }, 60_000);
+
+  it('reports impossible dates instead of passing them on to the database', () => {
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P One')}${inl('C6', 'Developer')}</row>`,
+      'Demo Schedule': `<row r="1">${inl('A1', 'Date')}</row><row r="2">${inl('A2', '2025-13-45')}${inl('B2', 'Demo')}</row>`,
+      'Target Content': `<row r="1">${inl('A1', 'Process')}${inl('D1', 'Activity')}${inl('E1', 'Start')}${inl('F1', 'End')}</row><row r="2">${inl('A2', 'HR')}${inl('D2', 'Bad day')}${inl('E2', 'February 30')}${inl('F2', 'March')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    expect(plan.planningItems).toEqual([]);
+    expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Demo Schedule', row: 2 });
+    expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Target Content', row: 2 });
+  });
+
+  it('scrubs full names in any letter case, and names inside team names', () => {
+    const an = createNameAnonymizer(['Bo Exempel']);
+    expect(an.text('ping BO EXEMPEL and bo exempel')).not.toMatch(/exempel/i);
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'Bo Exempel')}${inl('B6', 'Team Exempel')}${inl('C6', 'Developer')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: true });
+    expect(JSON.stringify(plan)).not.toMatch(/Exempel/);
+  });
+});

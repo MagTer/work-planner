@@ -26,6 +26,9 @@ export const XLSX_LIMITS = {
    */
   maxCompressionRatio: 400,
   maxCells: 1_000_000,
+  /** Excel's own sheet limits. A coordinate past them is hostile, not data. */
+  maxRow: 1_048_576,
+  maxCol: 16_384,
 } as const;
 
 export type XlsxErrorCode =
@@ -37,7 +40,8 @@ export type XlsxErrorCode =
   | 'xml_doctype'
   | 'invalid_xml'
   | 'not_a_workbook'
-  | 'too_many_cells';
+  | 'too_many_cells'
+  | 'cell_out_of_range';
 
 export class XlsxError extends Error {
   constructor(
@@ -59,8 +63,25 @@ export interface Sheet {
   name: string;
   /** Keyed by `row:col`, both 1-based. Empty cells are absent. */
   cells: Map<string, CellValue>;
+  /**
+   * Row → column → value, for walking only the cells that exist. Code that loops over row or
+   * column *numbers* up to maxRow/maxCol does work set by the file's coordinates, not its size:
+   * one cell at XFD1048576 made the importer take minutes (PR #7 review, measured 18.9 s on a
+   * 3,000-row probe). Loop over `rowNumbers` / `rowEntries` instead.
+   */
+  rows: Map<number, Map<number, CellValue>>;
   maxRow: number;
   maxCol: number;
+}
+
+/** Row numbers holding at least one cell, ascending, from `from` on. */
+export function rowNumbers(sheet: Sheet, from = 1): number[] {
+  return [...sheet.rows.keys()].filter((r) => r >= from).sort((a, b) => a - b);
+}
+
+/** Cells of one row as [column, value], ascending by column. */
+export function rowEntries(sheet: Sheet, row: number): Array<[number, CellValue]> {
+  return [...(sheet.rows.get(row) ?? new Map<number, CellValue>()).entries()].sort((a, b) => a[0] - b[0]);
 }
 
 export interface Workbook {
@@ -257,10 +278,11 @@ export function readWorkbook(data: Uint8Array): Workbook {
     const bytes = parts.get(resolvePartPath(target));
     if (!bytes) continue;
     const rows = parseXml(bytes)?.worksheet?.sheetData?.row ?? [];
-    const sheet: Sheet = { name, cells: new Map(), maxRow: 0, maxCol: 0 };
+    const sheet: Sheet = { name, cells: new Map(), rows: new Map(), maxRow: 0, maxCol: 0 };
     let implicitRow = 0;
     for (const row of rows) {
       const r = row['@_r'] ? Number(row['@_r']) : implicitRow + 1;
+      if (!Number.isInteger(r)) throw new XlsxError('invalid_xml', 'A row number is not an integer');
       implicitRow = r;
       let implicitCol = 0;
       for (const c of row.c ?? []) {
@@ -268,6 +290,9 @@ export function readWorkbook(data: Uint8Array): Workbook {
         const m = ref ? /^([A-Z]+)(\d+)$/.exec(ref) : null;
         const col = m ? columnIndex(m[1]!) : implicitCol + 1;
         implicitCol = col;
+        if (r < 1 || r > XLSX_LIMITS.maxRow || col < 1 || col > XLSX_LIMITS.maxCol) {
+          throw new XlsxError('cell_out_of_range', 'A cell lies outside the sheet limits');
+        }
         const type = c['@_t'] ? String(c['@_t']) : 'n';
         const raw = c.v === undefined ? undefined : textOf(c.v);
         let value: CellValue | undefined;
@@ -294,6 +319,9 @@ export function readWorkbook(data: Uint8Array): Workbook {
           throw new XlsxError('too_many_cells', `More than ${XLSX_LIMITS.maxCells} cells`);
         }
         sheet.cells.set(cellKey(r, col), value);
+        let rowMap = sheet.rows.get(r);
+        if (!rowMap) sheet.rows.set(r, (rowMap = new Map()));
+        rowMap.set(col, value);
         if (r > sheet.maxRow) sheet.maxRow = r;
         if (col > sheet.maxCol) sheet.maxCol = col;
       }

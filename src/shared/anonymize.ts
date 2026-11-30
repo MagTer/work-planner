@@ -85,6 +85,9 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     });
   }
 
+  // Full names match in any letter case ("BO EXEMPEL" in a comment); single parts only in their
+  // own case, so the role "BO" is not mistaken for the name "Bo".
+  const fullByLower = new Map([...full].map(([k, v]) => [k.toLowerCase(), v]));
   // One pass over one alternation — full names first, longest first, then parts — so a
   // synthetic name already written in is never matched again as a "real" part.
   const keys = [
@@ -93,7 +96,7 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
   ];
   // \p{L} boundaries: \b does not treat å, ä, ö as word characters.
   const re = keys.length
-    ? new RegExp(`(?<![\\p{L}\\p{N}])(${keys.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
+    ? new RegExp(`(?<![\\p{L}\\p{N}])(${keys.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}])`, 'giu')
     : null;
 
   let replacements = 0;
@@ -107,8 +110,10 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     text(value: string): string {
       if (!re) return value;
       return value.replace(re, (m) => {
+        const out = fullByLower.get(m.toLowerCase()) ?? parts.get(m);
+        if (out === undefined) return m; // a part in another case, e.g. "BO"
         replacements++;
-        return full.get(m) ?? parts.get(m)!;
+        return out;
       });
     },
     get replacements() {
