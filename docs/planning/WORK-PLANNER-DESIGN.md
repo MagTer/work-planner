@@ -1,6 +1,6 @@
 ---
 key: WORK-PLANNER
-status: signed
+status: in-progress
 signed: 2026-11-30
 purpose: Replace the Team Planning.xlsx annual wheel and operational schedule with a full TypeScript and Postgres web application deployed as a public PoC at workplanner.ternstrom.net on the lab cluster.
 touches: [work-planner, home-server]
