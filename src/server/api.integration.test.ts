@@ -1209,7 +1209,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       nodeEnv: 'test',
       sandboxTtlMs: 24 * 60 * 60 * 1000,
       sandboxMaxActive: 10,
-      rateLimits: { importMaxPerWindow: 1 },
+      rateLimits: { importMaxPerWindow: 1, exportMaxPerWindow: 1 },
     });
     try {
       const send = () =>
@@ -1218,6 +1218,10 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       const second = await send();
       expect(second.statusCode).toBe(429);
       expect(second.headers['retry-after']).toBeTruthy();
+      // Exports build whole workbooks on the request thread, so they have a budget too.
+      expect((await limited.inject({ method: 'GET', url: '/api/export.xlsx' })).statusCode).toBe(200);
+      const thirdExport = await limited.inject({ method: 'GET', url: '/api/export.json' });
+      expect(thirdExport.statusCode).toBe(429);
     } finally {
       await limited.close();
     }

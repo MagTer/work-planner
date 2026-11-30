@@ -2,7 +2,7 @@ import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { createNameAnonymizer, syntheticName } from '../../shared/anonymize.js';
 import { buildFixtureWorkbook, FIXTURE_NAMES } from './__fixtures__/teamPlanning.js';
-import { buildWorkbookXlsx, type ExportRecords } from './export.js';
+import { buildWorkbookXlsx, EXPORT_MAX_DAYS, ExportTooLargeError, type ExportRecords } from './export.js';
 import {
   classifyVacationToken,
   coalesceDates,
@@ -520,5 +520,44 @@ describe('third review of PR #7', () => {
     expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Demo Schedule', row: 2 });
     expect(plan.report.warnings).toContainEqual({ code: 'date_cell_inferred', sheet: 'Vacations', count: 1, values: ['F2'] });
     expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Vacations', row: 2, count: 1 });
+  });
+});
+
+describe('fourth review of PR #7: export work is bounded by records, not date spans', () => {
+  const baseRecords = (): ExportRecords => planToRecords(importTeamPlanning(readWorkbook(buildFixtureWorkbook()), { anonymize: false }));
+  const huge = {
+    workspaceId: 'ws', processArea: null, reminderDate: null, deadlineDate: null, isTentative: false,
+    ownerRole: null, recurrenceRule: null, notes: null, startDate: '0001-01-01', endDate: '9999-12-31',
+  };
+
+  it('clips 0001..9999 spans to the export window instead of writing millions of rows', () => {
+    const r = baseRecords();
+    r.planningItems.push({ ...huge, id: 'item:demo', stream: 'demo', title: 'Forever demo' });
+    r.planningItems.push({ ...huge, id: 'item:event', stream: 'impacting_event', title: 'Forever event' });
+    r.absences.push({ id: 'abs:x', personId: r.people[1]!.id, startDate: '0001-01-01', endDate: '9999-12-31', status: 'confirmed', note: null });
+    r.calendars[0]!.entries.push({ id: 'hol:x', calendarId: r.calendars[0]!.id, startDate: '0001-01-01', endDate: '9999-12-31', name: 'Forever', kind: 'school_break' });
+    const t0 = performance.now();
+    const bytes = buildWorkbookXlsx(r);
+    expect(performance.now() - t0).toBeLessThan(2000);
+    const wb = readWorkbook(bytes);
+    for (const name of ['Demo Schedule', 'Impacting Events', 'Public Holidays']) {
+      expect(wb.sheets.get(name)!.maxRow).toBeLessThanOrEqual(3 * EXPORT_MAX_DAYS);
+    }
+    expect(wb.sheets.get('Vacations')!.maxCol).toBeLessThanOrEqual(4 + EXPORT_MAX_DAYS);
+    // The window is anchored on deploys and absences that are not hostile-wide.
+    expect(importTeamPlanning(wb, { anonymize: false }).deploySlots).toHaveLength(7);
+  });
+
+  it('refuses an export over the row budget with a code instead of building it', () => {
+    const r = baseRecords();
+    // 500 items x 1,096 days x 2 cells = 1.1 million cells, over the 1 million budget.
+    for (let i = 0; i < 500; i++) r.planningItems.push({ ...huge, id: `item:${i}`, stream: 'demo', title: `D${i}` });
+    let code = 'none';
+    try {
+      buildWorkbookXlsx(r);
+    } catch (e) {
+      code = e instanceof ExportTooLargeError ? 'export_too_large' : String(e);
+    }
+    expect(code).toBe('export_too_large');
   });
 });

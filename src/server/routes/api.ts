@@ -64,7 +64,7 @@ import {
 } from '../db/schema.js';
 import { resetCanonicalWorkspace } from '../db/seed.js';
 import { replaceWorkspaceContents } from '../xlsx/commit.js';
-import { buildJsonExport, buildWorkbookXlsx } from '../xlsx/export.js';
+import { buildJsonExport, buildWorkbookXlsx, ExportTooLargeError } from '../xlsx/export.js';
 import { ImportError, importTeamPlanning } from '../xlsx/import.js';
 import { readWorkbook, XLSX_LIMITS, XlsxError } from '../xlsx/workbook.js';
 import {
@@ -92,6 +92,7 @@ export interface ApiPluginOptions {
     writeMaxPerWindow?: number;
     forkMaxPerWindow?: number;
     importMaxPerWindow?: number;
+    exportMaxPerWindow?: number;
   };
 }
 
@@ -174,6 +175,9 @@ function handleApiError(err: unknown, reply: FastifyReply) {
   if (err instanceof ApiHttpError) {
     return reply.code(err.statusCode).send({ error: err.message });
   }
+  if (err instanceof ExportTooLargeError) {
+    return reply.code(422).send({ error: err.message, code: err.code });
+  }
   if (err instanceof XlsxError || err instanceof ImportError) {
     return reply.code(400).send({ error: err.message, code: err.code });
   }
@@ -230,6 +234,13 @@ export function registerApiRoutes(
   // budget on top of the write limiter.
   const importLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.importMaxPerWindow ?? 10,
+    windowMs: 10 * 60 * 1000,
+  });
+
+  // Exports build a whole workbook on the request thread and need no login (fourth PR #7
+  // review), so they get a per-IP budget too, shared by the .xlsx and .json forms.
+  const exportLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.exportMaxPerWindow ?? 30,
     windowMs: 10 * 60 * 1000,
   });
 
@@ -1594,7 +1605,18 @@ export function registerApiRoutes(
     }
   });
 
+  function enforceExportRateLimit(request: FastifyRequest, reply: FastifyReply): boolean {
+    const res = exportLimiter.check(clientIpKey(request));
+    if (!res.allowed) {
+      reply.header('Retry-After', String(res.retryAfterSec));
+      reply.code(429).send({ error: 'Too many exports' });
+      return false;
+    }
+    return true;
+  }
+
   app.get('/api/export.json', async (request, reply) => {
+    if (!enforceExportRateLimit(request, reply)) return;
     const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
     const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
     reply.header('Content-Disposition', 'attachment; filename="work-planner.json"');
@@ -1602,13 +1624,18 @@ export function registerApiRoutes(
   });
 
   app.get('/api/export.xlsx', async (request, reply) => {
-    const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
-    const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
-    const bytes = buildWorkbookXlsx(records);
-    return reply
-      .header('Content-Type', XLSX_CONTENT_TYPE)
-      .header('Content-Disposition', 'attachment; filename="work-planner.xlsx"')
-      .send(Buffer.from(bytes));
+    try {
+      if (!enforceExportRateLimit(request, reply)) return;
+      const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
+      const { session: _session, ...records } = await loadWorkspaceSnapshot(db, workspace, false);
+      const bytes = buildWorkbookXlsx(records);
+      return reply
+        .header('Content-Type', XLSX_CONTENT_TYPE)
+        .header('Content-Disposition', 'attachment; filename="work-planner.xlsx"')
+        .send(Buffer.from(bytes));
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
   });
 
   // --- Planning Items CRUD ---

@@ -25,6 +25,7 @@ export interface BuildAppOptions {
     writeMaxPerWindow?: number;
     forkMaxPerWindow?: number;
     importMaxPerWindow?: number;
+    exportMaxPerWindow?: number;
   };
   staticDir?: string;
   version?: string;

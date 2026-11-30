@@ -9,19 +9,32 @@
 // - `active: false` (Vacations has no such column; everyone re-imports as active);
 // - the year of multi-day HR and ceremony items (Target Content holds month and day only;
 //   they re-import into one target year, so items spanning several years collapse);
-// - absences more than EXPORT_MAX_DAYS after the first exported day.
+// - every day outside the export window (EXPORT_MAX_DAYS from the window start, which is no
+//   earlier than a year before the first deploy slot); a workspace over EXPORT_MAX_CELLS is
+//   refused with ExportTooLargeError rather than built.
 // The output is byte-stable for the same records: fixed ZIP timestamps, no clock.
 
 import { zipSync, strToU8 } from 'fflate';
 import { addDays, eachDay, isoWeekLabel, dayOfWeek } from '../../shared/engine/dates.js';
 import type { AbsenceStatus, DeployStatus, WorkspaceSnapshot } from '../../shared/types.js';
 import { OPERATIONS_CALENDAR, SHEETS } from './import.js';
-import { columnLetters, isoDateToSerial } from './workbook.js';
+import { columnLetters, isoDateToSerial, XLSX_LIMITS } from './workbook.js';
 
 export type ExportRecords = Omit<WorkspaceSnapshot, 'session'>;
 
-/** Widest Vacations date range exported, in days (three years). */
+/** Widest date window exported, in days (three years). */
 export const EXPORT_MAX_DAYS = 1096;
+
+/** Cell budget of one export: what the reader accepts back (XLSX_LIMITS.maxCells). */
+export const EXPORT_MAX_CELLS = XLSX_LIMITS.maxCells;
+
+export class ExportTooLargeError extends Error {
+  readonly code = 'export_too_large';
+  constructor(message: string) {
+    super(message);
+    this.name = 'ExportTooLargeError';
+  }
+}
 
 type Cell = string | { date: string } | number | null;
 
@@ -153,20 +166,44 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
     ]);
   }
 
-  // Vacations
-  // The grid also spans planning items, so a 1 January inside it fixes the year that
-  // month-only Target Content rows re-import into.
-  const spanDates = [
-    ...ws.absences.flatMap((a) => [a.startDate, a.endDate]),
+  // The export window: every per-day sheet and the Vacations grid are clipped to it, so the
+  // work is set by the records, not by how wide their dates are. Without it one item from
+  // 0001-01-01 to 9999-12-31 meant ~3.65 million rows on the request thread (fourth PR #7
+  // review). It starts at the earliest date in the workspace, but no earlier than a year before
+  // the first deploy slot, so one absurdly wide record cannot drag it away from the real data;
+  // it spans planning items too, so a 1 January inside it fixes the Target Content year.
+  const firstSlot = ws.deploySlots.map((s) => s.deployDate).sort()[0];
+  const earliest = [
+    ...ws.absences.map((a) => a.startDate),
     ...ws.deploySlots.map((s) => s.deployDate),
-    ...ws.planningItems.flatMap((i) => [i.startDate, i.endDate]),
-  ].sort();
-  const first = spanDates[0];
-  const lastWanted = spanDates[spanDates.length - 1];
-  const days =
-    first && lastWanted
-      ? eachDay(first, lastWanted < addDays(first, EXPORT_MAX_DAYS - 1) ? lastWanted : addDays(first, EXPORT_MAX_DAYS - 1))
-      : [];
+    ...ws.planningItems.map((i) => i.startDate),
+  ].sort()[0];
+  const floor = firstSlot ? addDays(firstSlot, -365) : undefined;
+  const winStart = earliest && floor && earliest < floor ? floor : earliest;
+  const winEnd = winStart ? addDays(winStart, EXPORT_MAX_DAYS - 1) : undefined;
+  const latest = [
+    ...ws.absences.map((a) => a.endDate),
+    ...ws.deploySlots.map((s) => s.deployDate),
+    ...ws.planningItems.map((i) => i.endDate),
+  ].sort().at(-1);
+  /** Days of [start, end] inside the window; string comparison, so no arithmetic on hostile dates. */
+  const clippedDays = (start: string, end: string, until = winEnd): string[] => {
+    if (!winStart || !until) return [];
+    const a = start < winStart ? winStart : start;
+    const b = end > until ? until : end;
+    return a <= b ? eachDay(a, b) : [];
+  };
+
+  let cells = 0;
+  const budget = (n: number) => {
+    cells += n;
+    if (cells > EXPORT_MAX_CELLS) {
+      throw new ExportTooLargeError(`Export exceeds ${EXPORT_MAX_CELLS} cells`);
+    }
+  };
+
+  // Vacations
+  const days = winStart && latest ? clippedDays(winStart, latest) : [];
   const opsCal = ws.calendars.find((c) => c.code === OPERATIONS_CALENDAR.code);
   const holidayOn = (d: string) =>
     opsCal?.entries.find((e) => e.startDate <= d && d <= e.endDate)?.name ?? null;
@@ -199,7 +236,7 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
         : a.status === 'half_day' ? '1/2 X'
         : a.status === 'parental_leave' ? 'FL'
         : (a.note?.trim() || 'Other leave');
-      for (const d of eachDay(a.startDate, a.endDate)) {
+      for (const d of clippedDays(a.startDate, a.endDate)) {
         const i = dayIndex.get(d);
         if (i === undefined) continue;
         const cur = best.get(i);
@@ -207,6 +244,7 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
       }
     }
     for (const [i, { token }] of best) row[4 + i] = token;
+    budget(4 + best.size);
     vac.push(row);
   }
 
@@ -217,7 +255,10 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
   // Demo Schedule
   const demo: Cell[][] = [['Date', 'Status']];
   for (const it of byStart.filter((i) => i.stream === 'demo')) {
-    for (const d of eachDay(it.startDate, it.endDate)) demo.push([{ date: d }, it.title]);
+    for (const d of clippedDays(it.startDate, it.endDate)) {
+      budget(2);
+      demo.push([{ date: d }, it.title]);
+    }
   }
 
   // Impacting Events: one row per day, as the workbook keeps them (F3).
@@ -227,7 +268,8 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
       ...(it.stream === 'freeze_window' ? ['freeze window'] : []),
       ...(it.isTentative ? ['to be confirmed'] : []),
     ];
-    for (const d of eachDay(it.startDate, it.endDate)) {
+    for (const d of clippedDays(it.startDate, it.endDate)) {
+      budget(3);
       events.push([{ date: d }, it.title, marks.join('; ') || null]);
     }
   }
@@ -235,7 +277,10 @@ export function buildWorkbookXlsx(ws: ExportRecords): Uint8Array {
   // Public Holidays: the operations calendar, one row per day.
   const holidays: Cell[][] = [['Date', 'Holiday']];
   for (const e of [...(opsCal?.entries ?? [])].sort((a, b) => a.startDate.localeCompare(b.startDate))) {
-    for (const d of eachDay(e.startDate, e.endDate)) holidays.push([{ date: d }, e.name]);
+    for (const d of clippedDays(e.startDate, e.endDate)) {
+      budget(2);
+      holidays.push([{ date: d }, e.name]);
+    }
   }
 
   // HR Schedule holds single-day deadlines; multi-day HR items and ceremonies go to Target Content.
