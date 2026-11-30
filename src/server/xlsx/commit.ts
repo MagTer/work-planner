@@ -18,6 +18,7 @@ import {
   planningItems,
   roleCapacityRules,
   teams,
+  workspaces,
 } from '../db/schema.js';
 import type { ImportPlan } from './import.js';
 
@@ -35,6 +36,11 @@ export async function replaceWorkspaceContents(
   workspaceId: string,
   plan: ImportPlan,
 ): Promise<void> {
+  // Two commits into one workspace at once interleaved their deletes and inserts, and the
+  // second failed on a unique key (409 in 3 of 3 runs, twelfth PR #7 review). The workspace row
+  // is locked for the whole replace, so they run one after the other.
+  await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
+
   // Deletion order respects people.calendar_id ON DELETE RESTRICT; the rest cascades.
   await tx.delete(deploySlots).where(eq(deploySlots.workspaceId, workspaceId));
   await tx.delete(planningItems).where(eq(planningItems.workspaceId, workspaceId));

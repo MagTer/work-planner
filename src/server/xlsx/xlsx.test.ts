@@ -745,3 +745,13 @@ describe('eleventh review of PR #7', () => {
     expect(back.planningItems.some((i) => i.title === 'Broken title')).toBe(true); // whitespace collapses on import
   });
 });
+
+describe('twelfth review of PR #7', () => {
+  it('never hands out a synthetic name sharing a part with a real one, in any letter case', () => {
+    const [first, last] = syntheticName(0).split(' ') as [string, string];
+    const an = createNameAnonymizer([`${first.toUpperCase()} ${last.toLowerCase()}`]);
+    const fake = an.name(`${first.toUpperCase()} ${last.toLowerCase()}`);
+    expect(fake.toLowerCase().split(' ')).not.toContain(first.toLowerCase());
+    expect(fake.toLowerCase().split(' ')).not.toContain(last.toLowerCase());
+  });
+});

@@ -1160,6 +1160,21 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       });
       expect(crossOrigin.statusCode).toBe(403);
 
+      // Two commits into one sandbox at once (twelfth PR #7 review): the workspace is locked for
+      // the replace, so both succeed in turn and the result is one whole import, not a mix.
+      const first = await upload('/api/import/xlsx?mode=commit', fixture);
+      const raceCookie = extractCookieHeader(first.headers['set-cookie'], 'wp_sandbox')!;
+      const [ra, rb] = await Promise.all([
+        upload('/api/import/xlsx?mode=commit', fixture, raceCookie),
+        upload('/api/import/xlsx?mode=commit', fixture, raceCookie),
+      ]);
+      expect([ra.statusCode, rb.statusCode]).toEqual([200, 200]);
+      const raced = (
+        await xApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie: raceCookie } })
+      ).json<WorkspaceSnapshot>();
+      expect(raced.people).toHaveLength(7);
+      expect(raced.absences).toHaveLength(7);
+
       // Commit as a visitor: a sandbox is forked and replaced; canonical keeps its 54 people.
       const commit = await upload('/api/import/xlsx?mode=commit', fixture);
       expect(commit.statusCode).toBe(200);

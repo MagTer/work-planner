@@ -76,8 +76,10 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     }
   }
   // Hyphenated given names count part by part too: "Anna-Karin" yields Anna-Karin, Anna, Karin.
+  // Lower-cased: "ALMA BERG" in the upload must block the synthetic "Alma …" just as "Alma Berg"
+  // does, since text() matches in any case (twelfth PR #7 review).
   const realTokens = new Set(
-    realNames.flatMap((n) => n.split(/\s+/).flatMap((w) => [w, ...w.split('-')])),
+    realNames.flatMap((n) => n.split(/\s+/).flatMap((w) => [w, ...w.split('-')])).map((t) => t.toLowerCase()),
   );
   // The candidate pointer only moves forward, so the scan of the 40 × 41 list costs at most its
   // length in total. An upload that names every synthetic first (or last) name exhausts it; an
@@ -88,7 +90,7 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
   const full = new Map<string, string>();
   let candidate = 0;
   let fallback = 1;
-  const free = (name: string) => !name.split(' ').some((t) => realTokens.has(t));
+  const free = (name: string) => !name.split(' ').some((t) => realTokens.has(t.toLowerCase()));
   for (const n of realNames) {
     let fake: string | null = null;
     while (fake === null && candidate < listSize) {
