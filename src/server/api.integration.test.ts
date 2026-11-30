@@ -283,6 +283,33 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     const cal = calRes.json<{ id: string; code: string }>();
     expect(cal.code).toBe('FI');
 
+    const emptyCalPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/calendars/${cal.id}`,
+      headers: { cookie },
+      payload: {},
+    });
+    expect(emptyCalPatch.statusCode).toBe(400);
+
+    const dupCalPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/calendars/${cal.id}`,
+      headers: { cookie },
+      payload: { code: 'se' },
+    });
+    expect(dupCalPatch.statusCode).toBe(409);
+
+    const calPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/calendars/${cal.id}`,
+      headers: { cookie },
+      payload: { code: 'fin', name: 'Finland (FIN)' },
+    });
+    expect(calPatch.statusCode).toBe(200);
+    expect(calPatch.json().code).toBe('FIN');
+    expect(calPatch.json().name).toBe('Finland (FIN)');
+    expect(calPatch.json().entries).toEqual([]);
+
     const entryRes = await app.inject({
       method: 'POST',
       url: `/api/calendars/${cal.id}/entries`,

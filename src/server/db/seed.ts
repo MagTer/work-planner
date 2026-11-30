@@ -510,7 +510,7 @@ const SEED_PLANNING_ITEMS: SeedPlanningItem[] = [
   { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Sep', startDate: '2026-09-30', endDate: '2026-09-30', recurrenceRule: 'MONTHLY:LAST_WED', ownerRole: 'PO' },
   { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Oct', startDate: '2026-10-28', endDate: '2026-10-28', recurrenceRule: 'MONTHLY:LAST_WED', ownerRole: 'PO' },
   { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Nov', startDate: '2026-11-25', endDate: '2026-11-25', recurrenceRule: 'MONTHLY:LAST_WED', ownerRole: 'PO' },
-  { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Dec', startDate: '2026-12-16', endDate: '2026-12-16', recurrenceRule: 'MONTHLY:LAST_WED', ownerRole: 'PO' },
+  { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Dec', startDate: '2026-12-16', endDate: '2026-12-16', ownerRole: 'PO', notes: 'Moved earlier ahead of Christmas holiday break' },
   { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Jan 2027', startDate: '2027-01-27', endDate: '2027-01-27', recurrenceRule: 'MONTHLY:LAST_WED', ownerRole: 'PO' },
   { stream: 'demo', processArea: 'WEB', title: 'Monthly Demo & Retro — Feb 2027', startDate: '2027-02-24', endDate: '2027-02-24', recurrenceRule: 'MONTHLY:LAST_WED', ownerRole: 'PO' },
 

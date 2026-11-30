@@ -14,6 +14,7 @@ import {
   processAreaSchema,
   updateAbsenceSchema,
   updateDeploySlotSchema,
+  updateHolidayCalendarSchema,
   updateHolidayEntrySchema,
   updatePersonSchema,
   updatePlanningItemSchema,
@@ -789,6 +790,42 @@ export function registerApiRoutes(
         .returning();
 
       return { status: 201, body: { ...created, entries: [] } };
+      });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  app.patch('/api/calendars/:id', async (request, reply) => {
+    try {
+      const { id } = idParamSchema.parse(request.params);
+      const body = updateHolidayCalendarSchema.parse(request.body);
+      if (!hasDefinedKeys(body)) {
+        return reply.code(400).send({ error: 'No fields provided to update' });
+      }
+      return await withWriteContext(request, reply, async (ctx) => {
+        const targetId = remapId(ctx, id);
+        const [updated] = await db
+          .update(holidayCalendars)
+          .set({
+            ...(body.code !== undefined ? { code: body.code } : {}),
+            ...(body.name !== undefined ? { name: body.name } : {}),
+          })
+          .where(
+            and(
+              eq(holidayCalendars.id, targetId),
+              eq(holidayCalendars.workspaceId, ctx.workspace.id),
+            ),
+          )
+          .returning();
+
+        if (!updated) throw new ApiHttpError(404, 'Calendar not found');
+        const entries = await db
+          .select()
+          .from(holidayEntries)
+          .where(eq(holidayEntries.calendarId, updated.id))
+          .orderBy(asc(holidayEntries.startDate));
+        return { status: 200, body: { ...updated, entries } };
       });
     } catch (err) {
       return handleApiError(err, reply);

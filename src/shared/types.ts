@@ -147,6 +147,18 @@ export const createHolidayCalendarSchema = z.object({
 });
 export type CreateHolidayCalendarInput = z.infer<typeof createHolidayCalendarSchema>;
 
+export const updateHolidayCalendarSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(16)
+    .transform((v) => v.toUpperCase())
+    .optional(),
+  name: z.string().trim().min(1).max(100).optional(),
+});
+export type UpdateHolidayCalendarInput = z.infer<typeof updateHolidayCalendarSchema>;
+
 export const createHolidayEntrySchema = z
   .object({
     startDate: isoDateSchema,
