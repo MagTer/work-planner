@@ -72,11 +72,26 @@ export function createNameAnonymizer(names: Iterable<string>): NameAnonymizer {
     }
   }
   const realTokens = new Set(realNames.flatMap((n) => n.split(/\s+/)));
+  // The candidate pointer only moves forward, so the scan of the 40 × 41 list costs at most its
+  // length in total. An upload that names every synthetic first (or last) name exhausts it; an
+  // unbounded search then never ended (eighth PR #7 review: 40 such rows hung the request).
+  // Past the list, fall back to "Anon N": each N is tried once and the real names hold finitely
+  // many tokens, so a free one is found within |realTokens| + 1 steps.
+  const listSize = FIRST_NAMES.length * LAST_NAMES.length;
   const full = new Map<string, string>();
   let candidate = 0;
+  let fallback = 1;
+  const free = (name: string) => !name.split(' ').some((t) => realTokens.has(t));
   for (const n of realNames) {
-    let fake = syntheticName(candidate++);
-    while (fake.split(' ').some((t) => realTokens.has(t))) fake = syntheticName(candidate++);
+    let fake: string | null = null;
+    while (fake === null && candidate < listSize) {
+      const c = syntheticName(candidate++);
+      if (free(c)) fake = c;
+    }
+    while (fake === null) {
+      const c = `Anon ${fallback++}`;
+      if (free(c)) fake = c;
+    }
     full.set(n, fake);
   }
   const parts = new Map<string, string>();

@@ -526,7 +526,9 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
 
   const people: ImportPlan['people'] = rawPeople.map((p) => ({
     displayName: nameOut(p.name),
-    role: p.role,
+    // Roles pass the anonymizer too: a role cell can hold a name ("Assistant to …"), and only
+    // team names were exempted by the operator (eighth PR #7 review).
+    role: textOut(p.role)!,
     managerName: p.manager ? nameOut(p.manager) : null,
     calendarCode: OPERATIONS_CALENDAR.code,
     teams: p.teams.map((t) => ({ name: teamOut(t)!, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),

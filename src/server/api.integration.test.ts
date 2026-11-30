@@ -1286,5 +1286,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     } finally {
       await limited.close();
     }
-  });
+    // Several imports and a 6,000-item commit: ~2 s locally, over vitest's 5 s default on the CI
+    // runner (measured 2026-11-30, timed out at 5,010 ms).
+  }, 60_000);
 });

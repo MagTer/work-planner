@@ -633,3 +633,27 @@ describe('sixth review of PR #7', () => {
     expect(plan.report.warnings.map((w) => w.code)).toContain('lead_person_not_found');
   });
 });
+
+describe('eighth review of PR #7', () => {
+  it('terminates when the upload uses every first and last name of the synthetic lists', () => {
+    // Every synthetic first name, and every synthetic last name, appears among the real names.
+    const firsts = Array.from({ length: 40 }, (_, i) => syntheticName(i).split(' ')[0]!);
+    const lasts = Array.from({ length: 41 }, (_, i) => syntheticName(i * 40).split(' ')[1]!);
+    const real = [...firsts.map((f) => `${f} Zz`), ...lasts.map((l) => `Qq ${l}`)];
+    const t0 = performance.now();
+    const an = createNameAnonymizer(real);
+    const out = real.map((n) => an.name(n));
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(new Set(out).size).toBe(real.length);
+    const realTokens = new Set(real.flatMap((n) => n.split(' ')));
+    for (const n of out) for (const t of n.split(' ')) expect(realTokens.has(t)).toBe(false);
+  });
+
+  it('scrubs a name standing in the role column', () => {
+    const wb = rawWorkbook({
+      Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'Bo Exempel')}${inl('C6', 'Developer')}</row><row r="7">${inl('A7', 'P Two')}${inl('C7', 'Assistant to Exempel')}</row>`,
+    });
+    const plan = importTeamPlanning(readWorkbook(wb), { anonymize: true });
+    expect(plan.people.map((p) => p.role)).toEqual(['Developer', expect.not.stringMatching(/Exempel/)]);
+  });
+});

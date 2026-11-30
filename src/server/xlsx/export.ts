@@ -7,6 +7,8 @@
 //   (priority: confirmed, parental leave, other leave, half day, preliminary);
 // - role capacity rules and `minDevsOnDeploy` (the workbook has no place for them);
 // - `active: false` (Vacations has no such column; everyone re-imports as active);
+// - an other_leave note that reads as a token ("x", "FL", "?") re-imports as that token's status,
+//   and a team name containing "/" re-imports as two teams;
 // - the year of multi-day HR and ceremony items (Target Content holds month and day only;
 //   they re-import into one target year, so items spanning several years collapse);
 // - every day outside the export window (EXPORT_MAX_DAYS from the window start, which is no
