@@ -23,6 +23,7 @@ export interface BuildAppOptions {
   rateLimits?: {
     loginMaxPerWindow?: number;
     writeMaxPerWindow?: number;
+    forkMaxPerWindow?: number;
   };
   staticDir?: string;
   version?: string;

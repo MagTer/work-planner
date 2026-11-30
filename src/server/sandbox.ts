@@ -152,9 +152,56 @@ export async function deleteSandboxBySlug(
   return deleted.length > 0;
 }
 
+export async function deleteSandboxById(
+  db: AppDatabase,
+  id: string,
+): Promise<void> {
+  await db
+    .delete(workspaces)
+    .where(and(eq(workspaces.id, id), eq(workspaces.isCanonical, false)));
+}
+
+export async function evictExcessSandboxes(
+  db: AppDatabase,
+  maxActive: number,
+  options: { now?: Date; protectId?: string } = {},
+): Promise<void> {
+  const now = options.now ?? new Date();
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${WORKSPACE_SYNC_LOCK_ID})`);
+
+    await tx
+      .delete(workspaces)
+      .where(
+        and(eq(workspaces.isCanonical, false), lte(workspaces.expiresAt, now)),
+      );
+
+    const activeSandboxes = await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(eq(workspaces.isCanonical, false))
+      .orderBy(
+        asc(workspaces.lastAccessedAt),
+        asc(workspaces.createdAt),
+        asc(workspaces.id),
+      );
+
+    const excess = activeSandboxes.length - maxActive;
+    if (excess > 0) {
+      const candidates = options.protectId
+        ? activeSandboxes.filter((r) => r.id !== options.protectId)
+        : activeSandboxes;
+      const evictIds = candidates.slice(0, excess).map((r) => r.id);
+      if (evictIds.length > 0) {
+        await tx.delete(workspaces).where(inArray(workspaces.id, evictIds));
+      }
+    }
+  });
+}
+
 export async function forkCanonicalWorkspace(
   db: AppDatabase,
-  options: { ttlMs: number; maxActive: number; now?: Date },
+  options: { ttlMs: number; maxActive: number; now?: Date; deferEviction?: boolean },
 ): Promise<ForkResult> {
   const now = options.now ?? new Date();
   const expiresAt = new Date(now.getTime() + options.ttlMs);
@@ -171,22 +218,25 @@ export async function forkCanonicalWorkspace(
         and(eq(workspaces.isCanonical, false), lte(workspaces.expiresAt, now)),
       );
 
-    // 2. Enforce maxActive cap via deterministic LRU eviction.
-    const activeSandboxes = await tx
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(eq(workspaces.isCanonical, false))
-      .orderBy(
-        asc(workspaces.lastAccessedAt),
-        asc(workspaces.createdAt),
-        asc(workspaces.id),
-      );
+    // 2. Enforce maxActive cap via deterministic LRU eviction unless deferred
+    // until after the caller's first write succeeds.
+    if (!options.deferEviction) {
+      const activeSandboxes = await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.isCanonical, false))
+        .orderBy(
+          asc(workspaces.lastAccessedAt),
+          asc(workspaces.createdAt),
+          asc(workspaces.id),
+        );
 
-    const excess = activeSandboxes.length - options.maxActive + 1;
-    if (excess > 0) {
-      const evictIds = activeSandboxes.slice(0, excess).map((r) => r.id);
-      if (evictIds.length > 0) {
-        await tx.delete(workspaces).where(inArray(workspaces.id, evictIds));
+      const excess = activeSandboxes.length - options.maxActive + 1;
+      if (excess > 0) {
+        const evictIds = activeSandboxes.slice(0, excess).map((r) => r.id);
+        if (evictIds.length > 0) {
+          await tx.delete(workspaces).where(inArray(workspaces.id, evictIds));
+        }
       }
     }
 

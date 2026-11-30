@@ -46,7 +46,9 @@ import {
 import { resetCanonicalWorkspace } from '../db/seed.js';
 import {
   buildSessionInfo,
+  deleteSandboxById,
   deleteSandboxBySlug,
+  evictExcessSandboxes,
   findActiveSandbox,
   forkCanonicalWorkspace,
   getCanonicalWorkspace,
@@ -65,6 +67,7 @@ export interface ApiPluginOptions {
   rateLimits?: {
     loginMaxPerWindow?: number;
     writeMaxPerWindow?: number;
+    forkMaxPerWindow?: number;
   };
 }
 
@@ -128,7 +131,19 @@ function getPgErrorCode(err: unknown): string | undefined {
   return undefined;
 }
 
+class ApiHttpError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 function handleApiError(err: unknown, reply: FastifyReply) {
+  if (err instanceof ApiHttpError) {
+    return reply.code(err.statusCode).send({ error: err.message });
+  }
   if (err instanceof ZodError) {
     return reply.code(400).send({
       error: 'Validation failed',
@@ -166,6 +181,11 @@ export function registerApiRoutes(
   const writeLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.writeMaxPerWindow ?? 120,
     windowMs: 60 * 1000,
+  });
+
+  const forkLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.forkMaxPerWindow ?? 5,
+    windowMs: 10 * 60 * 1000,
   });
 
   function isAdminRequest(request: FastifyRequest): boolean {
@@ -223,53 +243,75 @@ export function registerApiRoutes(
     return true;
   }
 
-  async function resolveWriteContext(
+  async function withWriteContext<T>(
     request: FastifyRequest,
     reply: FastifyReply,
-  ): Promise<WriteContext | null> {
-    if (!enforceSameOrigin(request, reply)) return null;
-    if (!enforceWriteRateLimit(request, reply)) return null;
+    fn: (ctx: WriteContext) => Promise<{ status: number; body?: T }>,
+  ) {
+    if (!enforceSameOrigin(request, reply)) return;
+    if (!enforceWriteRateLimit(request, reply)) return;
 
     const isAdmin = isAdminRequest(request);
     const sandboxSlug = request.cookies[SANDBOX_COOKIE_NAME];
-
     const existingSandbox = await findActiveSandbox(db, sandboxSlug);
+
+    let ctx: WriteContext;
     if (existingSandbox) {
-      return {
+      ctx = {
         workspace: existingSandbox,
         idMap: null,
         forked: false,
         isAdmin,
       };
-    }
-
-    if (isAdmin) {
+    } else if (isAdmin) {
       const canonical = await getCanonicalWorkspace(db);
-      return {
+      ctx = {
         workspace: canonical,
         idMap: null,
         forked: false,
         isAdmin: true,
       };
+    } else {
+      const forkCheck = forkLimiter.check(clientIpKey(request));
+      if (!forkCheck.allowed) {
+        reply.header('Retry-After', String(forkCheck.retryAfterSec));
+        return reply.code(429).send({ error: 'Too many sandbox sessions created' });
+      }
+      const forked = await forkCanonicalWorkspace(db, {
+        ttlMs: options.sandboxTtlMs,
+        maxActive: options.sandboxMaxActive,
+        deferEviction: true,
+      });
+      ctx = {
+        workspace: forked.workspace,
+        idMap: forked.idMap,
+        forked: true,
+        isAdmin: false,
+      };
     }
 
-    const forked = await forkCanonicalWorkspace(db, {
-      ttlMs: options.sandboxTtlMs,
-      maxActive: options.sandboxMaxActive,
-    });
-
-    reply.setCookie(SANDBOX_COOKIE_NAME, forked.workspace.slug, {
-      ...sandboxCookieOptions(request),
-      maxAge: Math.floor(options.sandboxTtlMs / 1000),
-    });
-    reply.header('X-Sandbox-Forked', 'true');
-
-    return {
-      workspace: forked.workspace,
-      idMap: forked.idMap,
-      forked: true,
-      isAdmin: false,
-    };
+    try {
+      const result = await fn(ctx);
+      if (ctx.forked) {
+        await evictExcessSandboxes(db, options.sandboxMaxActive, {
+          protectId: ctx.workspace.id,
+        });
+        reply.setCookie(SANDBOX_COOKIE_NAME, ctx.workspace.slug, {
+          ...sandboxCookieOptions(request),
+          maxAge: Math.floor(options.sandboxTtlMs / 1000),
+        });
+        reply.header('X-Sandbox-Forked', 'true');
+      }
+      if (result.status === 204) {
+        return reply.code(204).send();
+      }
+      return reply.code(result.status).send(result.body);
+    } catch (err) {
+      if (ctx.forked) {
+        await deleteSandboxById(db, ctx.workspace.id).catch(() => {});
+      }
+      return handleApiError(err, reply);
+    }
   }
 
   // --- Session, Admin & Sandbox lifecycle ---
@@ -389,8 +431,7 @@ export function registerApiRoutes(
   app.post('/api/teams', async (request, reply) => {
     try {
       const body = createTeamSchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const [created] = await db
         .insert(teams)
@@ -405,7 +446,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return reply.code(201).send(created);
+      return { status: 201, body: created };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -418,8 +460,7 @@ export function registerApiRoutes(
       if (!hasDefinedKeys(body)) {
         return reply.code(400).send({ error: 'No fields provided to update' });
       }
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [updated] = await db
@@ -441,8 +482,9 @@ export function registerApiRoutes(
         .where(and(eq(teams.id, targetId), eq(teams.workspaceId, ctx.workspace.id)))
         .returning();
 
-      if (!updated) return reply.code(404).send({ error: 'Team not found' });
-      return updated;
+      if (!updated) throw new ApiHttpError(404, 'Team not found');
+      return { status: 200, body: updated };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -451,8 +493,7 @@ export function registerApiRoutes(
   app.delete('/api/teams/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [deleted] = await db
@@ -460,8 +501,9 @@ export function registerApiRoutes(
         .where(and(eq(teams.id, targetId), eq(teams.workspaceId, ctx.workspace.id)))
         .returning({ id: teams.id });
 
-      if (!deleted) return reply.code(404).send({ error: 'Team not found' });
-      return reply.code(204).send();
+      if (!deleted) throw new ApiHttpError(404, 'Team not found');
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -502,8 +544,7 @@ export function registerApiRoutes(
         return reply.code(400).send({ error: 'Duplicate teamId in teams list' });
       }
 
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const calendarId = remapId(ctx, body.calendarId);
       const remappedTeams = body.teams.map((t) => ({
@@ -522,7 +563,7 @@ export function registerApiRoutes(
         )
         .limit(1);
       if (!cal) {
-        return reply.code(400).send({ error: 'Invalid calendarId for workspace' });
+        throw new ApiHttpError(400, 'Invalid calendarId for workspace');
       }
 
       if (remappedTeams.length > 0) {
@@ -534,7 +575,7 @@ export function registerApiRoutes(
             and(eq(teams.workspaceId, ctx.workspace.id), inArray(teams.id, teamIds)),
           );
         if (foundTeams.length !== teamIds.length) {
-          return reply.code(400).send({ error: 'Invalid teamId for workspace' });
+          throw new ApiHttpError(400, 'Invalid teamId for workspace');
         }
       }
 
@@ -566,7 +607,8 @@ export function registerApiRoutes(
         return { ...person, teams: remappedTeams };
       });
 
-      return reply.code(201).send(created);
+      return { status: 201, body: created };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -583,8 +625,7 @@ export function registerApiRoutes(
         return reply.code(400).send({ error: 'Duplicate teamId in teams list' });
       }
 
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const calendarId =
@@ -606,7 +647,7 @@ export function registerApiRoutes(
           )
           .limit(1);
         if (!cal) {
-          return reply.code(400).send({ error: 'Invalid calendarId for workspace' });
+          throw new ApiHttpError(400, 'Invalid calendarId for workspace');
         }
       }
 
@@ -619,7 +660,7 @@ export function registerApiRoutes(
             and(eq(teams.workspaceId, ctx.workspace.id), inArray(teams.id, teamIds)),
           );
         if (foundTeams.length !== teamIds.length) {
-          return reply.code(400).send({ error: 'Invalid teamId for workspace' });
+          throw new ApiHttpError(400, 'Invalid teamId for workspace');
         }
       }
 
@@ -675,8 +716,9 @@ export function registerApiRoutes(
         return { ...personRow, teams: teamList };
       });
 
-      if (!updated) return reply.code(404).send({ error: 'Person not found' });
-      return updated;
+      if (!updated) throw new ApiHttpError(404, 'Person not found');
+      return { status: 200, body: updated };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -685,8 +727,7 @@ export function registerApiRoutes(
   app.delete('/api/people/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [deleted] = await db
@@ -696,8 +737,9 @@ export function registerApiRoutes(
         )
         .returning({ id: people.id });
 
-      if (!deleted) return reply.code(404).send({ error: 'Person not found' });
-      return reply.code(204).send();
+      if (!deleted) throw new ApiHttpError(404, 'Person not found');
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -735,8 +777,7 @@ export function registerApiRoutes(
   app.post('/api/calendars', async (request, reply) => {
     try {
       const body = createHolidayCalendarSchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const [created] = await db
         .insert(holidayCalendars)
@@ -747,7 +788,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return reply.code(201).send({ ...created, entries: [] });
+      return { status: 201, body: { ...created, entries: [] } };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -756,8 +798,7 @@ export function registerApiRoutes(
   app.delete('/api/calendars/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [deleted] = await db
@@ -770,8 +811,9 @@ export function registerApiRoutes(
         )
         .returning({ id: holidayCalendars.id });
 
-      if (!deleted) return reply.code(404).send({ error: 'Calendar not found' });
-      return reply.code(204).send();
+      if (!deleted) throw new ApiHttpError(404, 'Calendar not found');
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -781,8 +823,7 @@ export function registerApiRoutes(
     try {
       const { id } = idParamSchema.parse(request.params);
       const body = createHolidayEntrySchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const calendarId = remapId(ctx, id);
       const [cal] = await db
@@ -795,7 +836,7 @@ export function registerApiRoutes(
           ),
         )
         .limit(1);
-      if (!cal) return reply.code(404).send({ error: 'Calendar not found' });
+      if (!cal) throw new ApiHttpError(404, 'Calendar not found');
 
       const [created] = await db
         .insert(holidayEntries)
@@ -808,7 +849,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return reply.code(201).send(created);
+      return { status: 201, body: created };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -821,8 +863,7 @@ export function registerApiRoutes(
       if (!hasDefinedKeys(body)) {
         return reply.code(400).send({ error: 'No fields provided to update' });
       }
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [existing] = await db
@@ -844,15 +885,13 @@ export function registerApiRoutes(
         .limit(1);
 
       if (!existing) {
-        return reply.code(404).send({ error: 'Holiday entry not found' });
+        throw new ApiHttpError(404, 'Holiday entry not found');
       }
 
       const nextStart = body.startDate ?? existing.entry.startDate;
       const nextEnd = body.endDate ?? existing.entry.endDate;
       if (nextEnd < nextStart) {
-        return reply
-          .code(400)
-          .send({ error: 'endDate must be on or after startDate' });
+        throw new ApiHttpError(400, 'endDate must be on or after startDate');
       }
 
       const [updated] = await db
@@ -866,7 +905,8 @@ export function registerApiRoutes(
         .where(eq(holidayEntries.id, targetId))
         .returning();
 
-      return updated;
+      return { status: 200, body: updated };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -875,8 +915,7 @@ export function registerApiRoutes(
   app.delete('/api/holiday-entries/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [existing] = await db
@@ -895,11 +934,12 @@ export function registerApiRoutes(
         .limit(1);
 
       if (!existing) {
-        return reply.code(404).send({ error: 'Holiday entry not found' });
+        throw new ApiHttpError(404, 'Holiday entry not found');
       }
 
       await db.delete(holidayEntries).where(eq(holidayEntries.id, targetId));
-      return reply.code(204).send();
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -936,8 +976,7 @@ export function registerApiRoutes(
   app.post('/api/absences', async (request, reply) => {
     try {
       const body = createAbsenceSchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const personId = remapId(ctx, body.personId);
       const [person] = await db
@@ -948,7 +987,7 @@ export function registerApiRoutes(
         )
         .limit(1);
       if (!person) {
-        return reply.code(400).send({ error: 'Invalid personId for workspace' });
+        throw new ApiHttpError(400, 'Invalid personId for workspace');
       }
 
       const [created] = await db
@@ -962,7 +1001,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return reply.code(201).send(created);
+      return { status: 201, body: created };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -975,8 +1015,7 @@ export function registerApiRoutes(
       if (!hasDefinedKeys(body)) {
         return reply.code(400).send({ error: 'No fields provided to update' });
       }
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [existing] = await db
@@ -989,15 +1028,13 @@ export function registerApiRoutes(
         .limit(1);
 
       if (!existing) {
-        return reply.code(404).send({ error: 'Absence not found' });
+        throw new ApiHttpError(404, 'Absence not found');
       }
 
       const nextStart = body.startDate ?? existing.absence.startDate;
       const nextEnd = body.endDate ?? existing.absence.endDate;
       if (nextEnd < nextStart) {
-        return reply
-          .code(400)
-          .send({ error: 'endDate must be on or after startDate' });
+        throw new ApiHttpError(400, 'endDate must be on or after startDate');
       }
 
       const [updated] = await db
@@ -1011,7 +1048,8 @@ export function registerApiRoutes(
         .where(eq(absences.id, targetId))
         .returning();
 
-      return updated;
+      return { status: 200, body: updated };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1020,8 +1058,7 @@ export function registerApiRoutes(
   app.delete('/api/absences/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [existing] = await db
@@ -1034,11 +1071,12 @@ export function registerApiRoutes(
         .limit(1);
 
       if (!existing) {
-        return reply.code(404).send({ error: 'Absence not found' });
+        throw new ApiHttpError(404, 'Absence not found');
       }
 
       await db.delete(absences).where(eq(absences.id, targetId));
-      return reply.code(204).send();
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1061,8 +1099,7 @@ export function registerApiRoutes(
   app.put('/api/role-rules', async (request, reply) => {
     try {
       const body = upsertRoleCapacityRuleSchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const [upserted] = await db
         .insert(roleCapacityRules)
@@ -1081,7 +1118,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return upserted;
+      return { status: 200, body: upserted };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1090,8 +1128,7 @@ export function registerApiRoutes(
   app.delete('/api/role-rules/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [deleted] = await db
@@ -1104,8 +1141,9 @@ export function registerApiRoutes(
         )
         .returning({ id: roleCapacityRules.id });
 
-      if (!deleted) return reply.code(404).send({ error: 'Role rule not found' });
-      return reply.code(204).send();
+      if (!deleted) throw new ApiHttpError(404, 'Role rule not found');
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1138,8 +1176,7 @@ export function registerApiRoutes(
   app.post('/api/deploy-slots', async (request, reply) => {
     try {
       const body = createDeploySlotSchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const leadTeamId = remapNullableId(ctx, body.leadTeamId) ?? null;
       const leadPersonId = remapNullableId(ctx, body.leadPersonId) ?? null;
@@ -1153,7 +1190,7 @@ export function registerApiRoutes(
           )
           .limit(1);
         if (!team) {
-          return reply.code(400).send({ error: 'Invalid leadTeamId for workspace' });
+          throw new ApiHttpError(400, 'Invalid leadTeamId for workspace');
         }
       }
 
@@ -1166,9 +1203,7 @@ export function registerApiRoutes(
           )
           .limit(1);
         if (!person) {
-          return reply
-            .code(400)
-            .send({ error: 'Invalid leadPersonId for workspace' });
+          throw new ApiHttpError(400, 'Invalid leadPersonId for workspace');
         }
       }
 
@@ -1184,7 +1219,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return reply.code(201).send(created);
+      return { status: 201, body: created };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1197,8 +1233,7 @@ export function registerApiRoutes(
       if (!hasDefinedKeys(body)) {
         return reply.code(400).send({ error: 'No fields provided to update' });
       }
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const leadTeamId = remapNullableId(ctx, body.leadTeamId);
@@ -1213,7 +1248,7 @@ export function registerApiRoutes(
           )
           .limit(1);
         if (!team) {
-          return reply.code(400).send({ error: 'Invalid leadTeamId for workspace' });
+          throw new ApiHttpError(400, 'Invalid leadTeamId for workspace');
         }
       }
 
@@ -1226,9 +1261,7 @@ export function registerApiRoutes(
           )
           .limit(1);
         if (!person) {
-          return reply
-            .code(400)
-            .send({ error: 'Invalid leadPersonId for workspace' });
+          throw new ApiHttpError(400, 'Invalid leadPersonId for workspace');
         }
       }
 
@@ -1250,9 +1283,10 @@ export function registerApiRoutes(
         .returning();
 
       if (!updated) {
-        return reply.code(404).send({ error: 'Deploy slot not found' });
+        throw new ApiHttpError(404, 'Deploy slot not found');
       }
-      return updated;
+      return { status: 200, body: updated };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1261,8 +1295,7 @@ export function registerApiRoutes(
   app.delete('/api/deploy-slots/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [deleted] = await db
@@ -1276,9 +1309,10 @@ export function registerApiRoutes(
         .returning({ id: deploySlots.id });
 
       if (!deleted) {
-        return reply.code(404).send({ error: 'Deploy slot not found' });
+        throw new ApiHttpError(404, 'Deploy slot not found');
       }
-      return reply.code(204).send();
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1315,8 +1349,7 @@ export function registerApiRoutes(
   app.post('/api/planning-items', async (request, reply) => {
     try {
       const body = createPlanningItemSchema.parse(request.body);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const [created] = await db
         .insert(planningItems)
@@ -1336,7 +1369,8 @@ export function registerApiRoutes(
         })
         .returning();
 
-      return reply.code(201).send(created);
+      return { status: 201, body: created };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1349,8 +1383,7 @@ export function registerApiRoutes(
       if (!hasDefinedKeys(body)) {
         return reply.code(400).send({ error: 'No fields provided to update' });
       }
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [existing] = await db
@@ -1365,15 +1398,13 @@ export function registerApiRoutes(
         .limit(1);
 
       if (!existing) {
-        return reply.code(404).send({ error: 'Planning item not found' });
+        throw new ApiHttpError(404, 'Planning item not found');
       }
 
       const nextStart = body.startDate ?? existing.startDate;
       const nextEnd = body.endDate ?? existing.endDate;
       if (nextEnd < nextStart) {
-        return reply
-          .code(400)
-          .send({ error: 'endDate must be on or after startDate' });
+        throw new ApiHttpError(400, 'endDate must be on or after startDate');
       }
 
       const [updated] = await db
@@ -1409,7 +1440,8 @@ export function registerApiRoutes(
         )
         .returning();
 
-      return updated;
+      return { status: 200, body: updated };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }
@@ -1418,8 +1450,7 @@ export function registerApiRoutes(
   app.delete('/api/planning-items/:id', async (request, reply) => {
     try {
       const { id } = idParamSchema.parse(request.params);
-      const ctx = await resolveWriteContext(request, reply);
-      if (!ctx) return;
+      return await withWriteContext(request, reply, async (ctx) => {
 
       const targetId = remapId(ctx, id);
       const [deleted] = await db
@@ -1433,9 +1464,10 @@ export function registerApiRoutes(
         .returning({ id: planningItems.id });
 
       if (!deleted) {
-        return reply.code(404).send({ error: 'Planning item not found' });
+        throw new ApiHttpError(404, 'Planning item not found');
       }
-      return reply.code(204).send();
+      return { status: 204 };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }

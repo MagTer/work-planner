@@ -8,11 +8,21 @@ import { runMigrations } from './db/migrate.js';
 import { workspaces } from './db/schema.js';
 import { ensureCanonicalWorkspace, resetCanonicalWorkspace } from './db/seed.js';
 
-const DATABASE_URL = process.env.DATABASE_URL;
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const REQUIRE_DB_TESTS = process.env.REQUIRE_DB_TESTS === '1';
 
-if (REQUIRE_DB_TESTS && !DATABASE_URL) {
-  throw new Error('REQUIRE_DB_TESTS=1 but DATABASE_URL is not set');
+if (REQUIRE_DB_TESTS && !TEST_DATABASE_URL) {
+  throw new Error('REQUIRE_DB_TESTS=1 but TEST_DATABASE_URL is not set');
+}
+
+function assertSafeTestDatabaseUrl(urlStr: string): void {
+  const parsed = new URL(urlStr);
+  const dbName = parsed.pathname.replace(/^\//, '');
+  if (!dbName.endsWith('_test')) {
+    throw new Error(
+      `Refusing to run destructive integration tests against database "${dbName}" — database name must end with "_test"`,
+    );
+  }
 }
 
 function extractCookieHeader(
@@ -28,13 +38,14 @@ function extractCookieHeader(
   return match ? match.split(';')[0] : undefined;
 }
 
-describe.skipIf(!DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', () => {
+describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', () => {
   let dbHandle: DatabaseHandle;
   let app: FastifyInstance;
   const ADMIN_PASS = 'test-admin-passcode-42';
 
   beforeAll(async () => {
-    dbHandle = createDatabase(DATABASE_URL!);
+    assertSafeTestDatabaseUrl(TEST_DATABASE_URL!);
+    dbHandle = createDatabase(TEST_DATABASE_URL!);
     // Clean slate for deterministic test run
     await dbHandle.sql`DROP SCHEMA IF EXISTS public CASCADE`;
     await dbHandle.sql`CREATE SCHEMA public`;
@@ -69,6 +80,7 @@ describe.skipIf(!DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', 
       rateLimits: {
         loginMaxPerWindow: 5,
         writeMaxPerWindow: 200,
+        forkMaxPerWindow: 20,
       },
     });
   });
@@ -691,6 +703,130 @@ describe.skipIf(!DATABASE_URL)('Postgres migrations, seed, sandbox & REST API', 
       expect(spoofedBlocked.statusCode).toBe(429);
     } finally {
       await isolatedApp.close();
+    }
+  });
+
+  it('never creates sandboxes or evicts existing ones on failed visitor writes, enforces forkLimiter, and blocks spoofed leftmost XFF under production trustProxy', async () => {
+    // Wipe non-canonical sandboxes first so we can assert exact counts cleanly
+    await dbHandle.db.delete(workspaces).where(eq(workspaces.isCanonical, false));
+
+    const cappedApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+      trustProxy: 'loopback, uniquelocal',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 1,
+      rateLimits: {
+        loginMaxPerWindow: 2,
+        writeMaxPerWindow: 200,
+        forkMaxPerWindow: 4,
+      },
+    });
+
+    try {
+      // Victim visitor creates the 1 allowed active sandbox
+      const victimRes = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        headers: { 'x-forwarded-for': '198.51.100.1' },
+        payload: { name: 'Victim Squad', shortCode: 'VIC', color: '#3b82f6' },
+      });
+      expect(victimRes.statusCode).toBe(201);
+      const victimCookie = extractCookieHeader(victimRes.headers['set-cookie'], 'wp_sandbox')!;
+      expect(victimCookie).toBeTruthy();
+
+      // Cookieless visitor sends 3 failed writes (404 missing ID, 400 bad calendarId, 409 duplicate team name)
+      const fail404 = await cappedApp.inject({
+        method: 'PATCH',
+        url: '/api/teams/00000000-0000-4000-8000-000000000099',
+        headers: { 'x-forwarded-for': '198.51.100.2' },
+        payload: { minDevsOnDeploy: 2 },
+      });
+      expect(fail404.statusCode).toBe(404);
+      expect(fail404.headers['set-cookie']).toBeUndefined();
+      expect(fail404.headers['x-sandbox-forked']).toBeUndefined();
+
+      const fail400 = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/people',
+        headers: { 'x-forwarded-for': '198.51.100.2' },
+        payload: {
+          displayName: 'Bad Ref',
+          role: 'Developer',
+          calendarId: '00000000-0000-4000-8000-000000000099',
+          teams: [],
+        },
+      });
+      expect(fail400.statusCode).toBe(400);
+      expect(fail400.headers['set-cookie']).toBeUndefined();
+
+      const fail409 = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        headers: { 'x-forwarded-for': '198.51.100.2' },
+        payload: { name: 'Platform', shortCode: 'PLT2', color: '#10b981' },
+      });
+      expect(fail409.statusCode).toBe(409);
+      expect(fail409.headers['set-cookie']).toBeUndefined();
+
+      // Victim sandbox MUST still be alive and untouched (only 1 non-canonical workspace exists)
+      const victimSess = await cappedApp.inject({
+        method: 'GET',
+        url: '/api/session',
+        headers: { cookie: victimCookie, 'x-forwarded-for': '198.51.100.1' },
+      });
+      expect(victimSess.json().mode).toBe('sandbox');
+
+      const activeAfterFails = await dbHandle.db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.isCanonical, false));
+      expect(activeAfterFails).toHaveLength(1);
+
+      // 4th fork attempt from 198.51.100.2 succeeds (uses its 4th slot), 5th is blocked with 429 by forkLimiter
+      const okFork = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        headers: { 'x-forwarded-for': '198.51.100.2' },
+        payload: { name: 'Legit New Squad', shortCode: 'LNS', color: '#f59e0b' },
+      });
+      expect(okFork.statusCode).toBe(201);
+
+      const forkBlocked = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        headers: { 'x-forwarded-for': '198.51.100.2' },
+        payload: { name: 'Spam Squad', shortCode: 'SPM', color: '#ef4444' },
+      });
+      expect(forkBlocked.statusCode).toBe(429);
+      expect(forkBlocked.headers['retry-after']).toBeTruthy();
+
+      // Under production default trustProxy="loopback, uniquelocal", spoofing the leftmost XFF hop
+      // while Cloudflare appends the real client IP (198.51.100.77) cannot bypass loginLimiter.
+      await cappedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        headers: { 'x-forwarded-for': '203.0.113.1, 198.51.100.77' },
+        payload: { password: 'bad1' },
+      });
+      await cappedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        headers: { 'x-forwarded-for': '203.0.113.2, 198.51.100.77' },
+        payload: { password: 'bad2' },
+      });
+      const proxyThrottled = await cappedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        headers: { 'x-forwarded-for': '203.0.113.3, 198.51.100.77' },
+        payload: { password: ADMIN_PASS },
+      });
+      expect(proxyThrottled.statusCode).toBe(429);
+    } finally {
+      await cappedApp.close();
     }
   });
 });
