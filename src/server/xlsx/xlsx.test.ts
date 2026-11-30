@@ -446,13 +446,16 @@ describe('hostile workbook shapes (review of PR #7)', () => {
     expect(plan.report.warnings).toContainEqual({ code: 'unparseable_date', sheet: 'Target Content', row: 2 });
   });
 
-  it('scrubs full names in any letter case, and names inside team names', () => {
+  it('scrubs full names in any letter case, and keeps team names as written', () => {
     const an = createNameAnonymizer(['Bo Exempel']);
     expect(an.text('ping BO EXEMPEL and bo exempel')).not.toMatch(/exempel/i);
     const wb = rawWorkbook({
       Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'Bo Exempel')}${inl('B6', 'Team Exempel')}${inl('C6', 'Developer')}</row>`,
     });
     const plan = importTeamPlanning(readWorkbook(wb), { anonymize: true });
-    expect(JSON.stringify(plan)).not.toMatch(/Exempel/);
+    // Team names are not secret (operator, 2026-11-30): they pass through untouched.
+    expect(plan.teams.map((t) => t.name)).toEqual(['Team Exempel']);
+    expect(plan.people[0]!.teams).toEqual([{ name: 'Team Exempel', weight: 1 }]);
+    expect(plan.people[0]!.displayName).not.toMatch(/Exempel/);
   });
 });

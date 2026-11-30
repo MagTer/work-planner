@@ -438,11 +438,11 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   // ---- Teams ----
   const teamNames: string[] = [...rotationOrder];
   for (const p of rawPeople) for (const t of p.teams) if (!teamNames.includes(t)) teamNames.push(t);
-  // Team names pass the anonymizer too (a team may be named after a person), are cut to the
-  // column width, and stay unique after both.
+  // Team names are kept as written: they are not secret (operator, 2026-11-30, J10 in §7 of
+  // the plan). They are only cut to the column width and kept unique after the cut.
   const teamOutByRaw = new Map<string, string>();
   for (const raw of teamNames) {
-    const base = (textOut(raw) ?? raw).slice(0, 96);
+    const base = raw.slice(0, 96);
     let out = base;
     for (let i = 2; [...teamOutByRaw.values()].includes(out); i++) out = `${base} ${i}`;
     teamOutByRaw.set(raw, out);
