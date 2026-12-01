@@ -15,6 +15,7 @@ import { fetchLeadCandidates, previewRotation, type Writer } from '../api.js';
 import { describeFinding, type NameLookup } from '../i18n/findings.js';
 import { formatDate, t, type MessageKey } from '../i18n/index.js';
 import { DEPLOY_KEY } from '../timeline/Timeline.js';
+import { resolveRotationTeam } from './rotationTeam.js';
 import { SEVERITY_CLASS } from '../timeline/styles.js';
 
 const COVERAGE_KEY: Record<LeadAvailability, MessageKey> = {
@@ -50,7 +51,8 @@ export function DeployPanel(props: {
   useEffect(() => setComment(slot?.comment ?? ''), [slot?.id, slot?.comment]);
 
   const rotation = rotationTeams(snapshot.teams);
-  const [rotTeam, setRotTeam] = useState<string>(slot?.leadTeamId ?? rotation[0]?.id ?? '');
+  const [rotTeamName, setRotTeamName] = useState<string | null>(null);
+  const rotTeam = resolveRotationTeam(rotation, rotTeamName, slot?.leadTeamId ?? null)?.id ?? '';
   const [rotPosition, setRotPosition] = useState(1);
   const [rotPerTeam, setRotPerTeam] = useState(DEFAULT_DEPLOYS_PER_TEAM);
   const [preview, setPreview] = useState<RotationAssignment[] | null>(null);
@@ -227,7 +229,7 @@ export function DeployPanel(props: {
             <select
               className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm"
               value={rotTeam}
-              onChange={(e) => setRotTeam(e.target.value)}
+              onChange={(e) => setRotTeamName(rotation.find((tm) => tm.id === e.target.value)?.name ?? null)}
             >
               {rotation.map((tm) => (
                 <option key={tm.id} value={tm.id}>
