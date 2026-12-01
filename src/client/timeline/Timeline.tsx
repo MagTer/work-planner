@@ -223,7 +223,9 @@ export function Timeline(props: TimelineProps) {
     const byDate = new Map<string, Finding[]>();
     const bySlot = new Map<string, Severity[]>();
     const byRoleDate = new Map<string, Severity[]>();
-    const lowCapacityByDate = new Map<string, Severity[]>();
+    // Keyed by team and date: the developer row shows the week's earliest lead team (K3), and a
+    // later deploy that week with another team must not ring that team's numbers (PR #8 review).
+    const lowCapacityByTeamDate = new Map<string, Severity[]>();
     for (const f of findings) {
       byDate.set(f.date, [...(byDate.get(f.date) ?? []), f]);
       if ('slotId' in f.details) bySlot.set(f.details.slotId, [...(bySlot.get(f.details.slotId) ?? []), f.severity]);
@@ -231,11 +233,12 @@ export function Timeline(props: TimelineProps) {
         const k = `${f.details.role}|${f.date}`;
         byRoleDate.set(k, [...(byRoleDate.get(k) ?? []), f.severity]);
       }
-      if (f.rule === 'deploy_team_low_capacity') {
-        lowCapacityByDate.set(f.date, [...(lowCapacityByDate.get(f.date) ?? []), f.severity]);
+      if (f.rule === 'deploy_team_low_capacity' && f.details.reason === 'below_min_devs') {
+        const k = `${f.details.teamId}|${f.date}`;
+        lowCapacityByTeamDate.set(k, [...(lowCapacityByTeamDate.get(k) ?? []), f.severity]);
       }
     }
-    return { byDate, bySlot, byRoleDate, lowCapacityByDate };
+    return { byDate, bySlot, byRoleDate, lowCapacityByTeamDate };
   }, [findings]);
 
   const slotsInView = useMemo(
@@ -530,7 +533,7 @@ export function Timeline(props: TimelineProps) {
         {days.map((d, i) => {
           const teamId = leadSlotByWeek.get(isoWeekStart(d))?.leadTeamId;
           const dev = teamId ? capacityByDate.get(d)?.teams.find((x) => x.teamId === teamId)?.developers : undefined;
-          const sev = worstSeverity(lookups.lowCapacityByDate.get(d) ?? []);
+          const sev = teamId ? worstSeverity(lookups.lowCapacityByTeamDate.get(`${teamId}|${d}`) ?? []) : null;
           return (
             <div
               key={d}
