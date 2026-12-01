@@ -45,4 +45,4 @@ jobs:
       - name: Run Playwright E2E suite
         run: npm run test:e2e
       - name: Verify hardened container build
-        run: docker build --no-cache=false -t work-planner:ci .
+        run: docker build -t work-planner:ci .

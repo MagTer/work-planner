@@ -18,6 +18,10 @@ function trackRuntimeErrors(page: Page): string[] {
   return errors;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
   test('Årshjul → collision drill-down → absence edit → sandbox banner & reset', async ({ page }) => {
     const errors = trackRuntimeErrors(page);
@@ -114,8 +118,13 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     await expect(preview).toContainText('Anonymized');
     await expect(preview).toContainText('Vacations');
     await expect(preview).toContainText('Deploy Schedule');
-    await expect(preview).toContainText('54'); // current people replaced
-    await expect(preview).toContainText('7'); // incoming synthetic people
+
+    const peopleRow = preview.getByRole('row', { name: /^People / });
+    await expect(peopleRow.locator('td').nth(1)).toHaveText('7');
+    await expect(peopleRow.locator('td').nth(2)).toHaveText('54');
+    const teamsRow = preview.getByRole('row', { name: /^Teams / });
+    await expect(teamsRow.locator('td').nth(1)).toHaveText('3 (3 rotating)');
+    await expect(teamsRow.locator('td').nth(2)).toHaveText('12');
 
     // Commit import into private sandbox
     await page.getByRole('button', { name: 'Import into private sandbox' }).click();
@@ -123,12 +132,17 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     await expect(page.getByTestId('sandbox-banner')).toBeVisible();
     await expect(page.getByText('7 of 7 people')).toBeVisible();
 
-    // Verify no original fixture name leaked into the anonymized workspace
+    // Verify no original fixture name part leaked (spaces/hyphens split, any case, glued possessives per AGENTS.md)
     const workspaceRes = await page.request.get('/api/workspace');
     expect(workspaceRes.ok()).toBe(true);
     const workspaceText = await workspaceRes.text();
-    for (const rawName of FIXTURE_NAMES) {
-      expect(workspaceText).not.toContain(rawName);
+    const nameParts = [...new Set(FIXTURE_NAMES.flatMap((n) => n.split(/[\s-]+/)).filter(Boolean))];
+    for (const part of nameParts) {
+      const pattern = new RegExp(
+        `(?<![\\p{L}\\p{N}])${escapeRegExp(part)}(?:[:'’]?s|['’])?(?![\\p{L}\\p{N}])`,
+        'iu',
+      );
+      expect(workspaceText, `leaked name part: ${part}`).not.toMatch(pattern);
     }
 
     // Verify both export endpoints return 200 with non-empty payloads

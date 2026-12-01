@@ -50,7 +50,13 @@ export function ImportPanel(props: {
   const [fileError, setFileError] = useState<string | null>(null);
   const [anonymize, setAnonymize] = useState(true);
   const [targetYearInput, setTargetYearInput] = useState('');
-  const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
+  interface PreviewSnapshot {
+    response: ImportPreviewResponse;
+    bytes: ArrayBuffer;
+    anonymize: boolean;
+    targetYear?: number;
+  }
+  const [preview, setPreview] = useState<PreviewSnapshot | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [commitReport, setCommitReport] = useState<ImportReport | null>(null);
@@ -114,7 +120,7 @@ export function ImportPanel(props: {
         anonymize: effectiveAnonymize,
         targetYear: yearCheck.value,
       });
-      setPreview(res);
+      setPreview({ response: res, bytes, anonymize: effectiveAnonymize, targetYear: yearCheck.value });
     } catch (err) {
       setPreviewError(describeError(err));
     } finally {
@@ -123,22 +129,16 @@ export function ImportPanel(props: {
   };
 
   const handleCommit = async () => {
-    if (!file || !preview) return;
-    const yearCheck = parseTargetYear();
-    if (yearCheck.error) {
-      setPreviewError(yearCheck.error);
-      return;
-    }
+    if (!preview) return;
     try {
-      const bytes = await file.arrayBuffer();
       const res = (await writer.writeBinary({
         url: buildImportUrl({
           mode: 'commit',
-          anonymize: effectiveAnonymize,
-          targetYear: yearCheck.value,
+          anonymize: preview.anonymize,
+          targetYear: preview.targetYear,
         }),
         contentType: XLSX_CONTENT_TYPE,
-        body: bytes,
+        body: preview.bytes,
         replacesIds: true,
       })) as ImportCommitResponse | undefined;
       setPreview(null);
@@ -152,7 +152,7 @@ export function ImportPanel(props: {
   };
 
   const targetsCanonical = session.isAdmin && session.mode === 'canonical';
-  const incomingPlanningTotal = preview ? sumPlanningItems(preview.report.counts.planningItems) : 0;
+  const incomingPlanningTotal = preview ? sumPlanningItems(preview.response.report.counts.planningItems) : 0;
 
   return (
     <PanelFrame title={t('importPanel.title')} onClose={props.onClose}>
@@ -260,27 +260,27 @@ export function ImportPanel(props: {
             <h3 className="font-semibold text-slate-900">{t('importPanel.previewHeading')}</h3>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                preview.report.anonymized
+                preview.response.report.anonymized
                   ? 'bg-emerald-100 text-emerald-900'
                   : 'bg-amber-100 text-amber-900'
               }`}
             >
-              {preview.report.anonymized
-                ? t('importPanel.badgeAnonymized', { count: preview.report.namesReplaced })
+              {preview.response.report.anonymized
+                ? t('importPanel.badgeAnonymized', { count: preview.response.report.namesReplaced })
                 : t('importPanel.badgeOriginalNames')}
             </span>
           </div>
 
-          {preview.report.targetYear !== null && (
+          {preview.response.report.targetYear !== null && (
             <p className="text-[11px] text-slate-600">
-              {t('importPanel.targetYearDetected', { year: String(preview.report.targetYear) })}
+              {t('importPanel.targetYearDetected', { year: String(preview.response.report.targetYear) })}
             </p>
           )}
 
           <div>
             <p className="mb-1 text-[11px] font-medium text-slate-600">{t('importPanel.sheetsHeading')}</p>
             <div className="flex flex-wrap gap-1">
-              {preview.report.sheets.map((s) => (
+              {preview.response.report.sheets.map((s) => (
                 <span
                   key={s.name}
                   className={`rounded px-1.5 py-0.5 text-[11px] ${
@@ -310,58 +310,58 @@ export function ImportPanel(props: {
               <tbody className="divide-y divide-slate-100 text-slate-800">
                 <tr>
                   <td className="px-2 py-1">{t('importPanel.row.people')}</td>
-                  <td className="px-2 py-1 text-right font-medium">{formatNumber(preview.report.counts.people)}</td>
-                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.replaces.people)}</td>
+                  <td className="px-2 py-1 text-right font-medium">{formatNumber(preview.response.report.counts.people)}</td>
+                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.response.replaces.people)}</td>
                 </tr>
                 <tr>
                   <td className="px-2 py-1">{t('importPanel.row.teams')}</td>
                   <td className="px-2 py-1 text-right font-medium">
                     {t('importPanel.row.teamsIncoming', {
-                      total: preview.report.counts.teams,
-                      rotation: preview.report.counts.rotationTeams,
+                      total: preview.response.report.counts.teams,
+                      rotation: preview.response.report.counts.rotationTeams,
                     })}
                   </td>
-                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.replaces.teams)}</td>
+                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.response.replaces.teams)}</td>
                 </tr>
                 <tr>
                   <td className="px-2 py-1">{t('importPanel.row.holidays')}</td>
                   <td className="px-2 py-1 text-right font-medium">
-                    {formatNumber(preview.report.counts.holidayEntries)}
+                    {formatNumber(preview.response.report.counts.holidayEntries)}
                   </td>
                   <td className="px-2 py-1 text-right text-slate-500">
-                    {formatNumber(preview.replaces.holidayEntries)}
+                    {formatNumber(preview.response.replaces.holidayEntries)}
                   </td>
                 </tr>
                 <tr>
                   <td className="px-2 py-1">{t('importPanel.row.absences')}</td>
-                  <td className="px-2 py-1 text-right font-medium">{formatNumber(preview.report.counts.absences)}</td>
-                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.replaces.absences)}</td>
+                  <td className="px-2 py-1 text-right font-medium">{formatNumber(preview.response.report.counts.absences)}</td>
+                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.response.replaces.absences)}</td>
                 </tr>
                 <tr>
                   <td className="px-2 py-1">{t('importPanel.row.deploySlots')}</td>
                   <td className="px-2 py-1 text-right font-medium">
-                    {formatNumber(preview.report.counts.deploySlots)}
+                    {formatNumber(preview.response.report.counts.deploySlots)}
                   </td>
                   <td className="px-2 py-1 text-right text-slate-500">
-                    {formatNumber(preview.replaces.deploySlots)}
+                    {formatNumber(preview.response.replaces.deploySlots)}
                   </td>
                 </tr>
                 <tr>
                   <td className="px-2 py-1">{t('importPanel.row.planningItems')}</td>
                   <td className="px-2 py-1 text-right font-medium">{formatNumber(incomingPlanningTotal)}</td>
                   <td className="px-2 py-1 text-right text-slate-500">
-                    {formatNumber(preview.replaces.planningItems)}
+                    {formatNumber(preview.response.replaces.planningItems)}
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          {Object.keys(preview.report.vacationCells).length > 0 && (
+          {Object.keys(preview.response.report.vacationCells).length > 0 && (
             <div>
               <p className="mb-1 text-[11px] font-medium text-slate-600">{t('importPanel.vacationCells')}</p>
               <div className="flex flex-wrap gap-1.5">
-                {Object.entries(preview.report.vacationCells).map(([status, count]) => {
+                {Object.entries(preview.response.report.vacationCells).map(([status, count]) => {
                   const key = ABSENCE_KEY[status as AbsenceStatus];
                   const label = key ? t(key) : status;
                   return (
@@ -379,13 +379,13 @@ export function ImportPanel(props: {
 
           <div>
             <p className="mb-1 text-[11px] font-medium text-slate-600">
-              {t('importPanel.warningsHeading', { count: preview.report.warnings.length })}
+              {t('importPanel.warningsHeading', { count: preview.response.report.warnings.length })}
             </p>
-            {preview.report.warnings.length === 0 ? (
+            {preview.response.report.warnings.length === 0 ? (
               <p className="text-[11px] text-slate-500">{t('importPanel.warningsNone')}</p>
             ) : (
               <ul className="max-h-40 space-y-1 overflow-y-auto rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-950">
-                {preview.report.warnings.map((w, i) => (
+                {preview.response.report.warnings.map((w, i) => (
                   <li key={`${w.code}-${w.sheet ?? ''}-${w.row ?? i}`}>{describeImportWarning(w)}</li>
                 ))}
               </ul>

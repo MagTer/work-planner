@@ -21,7 +21,6 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly code?: string,
   ) {
     super(message);
   }
@@ -54,11 +53,7 @@ async function parseResponse<T>(response: Response): Promise<{ data: T; forked: 
       parsed && typeof parsed === 'object' && 'error' in parsed && typeof parsed.error === 'string'
         ? parsed.error
         : `${response.status} ${response.statusText}`;
-    const code =
-      parsed && typeof parsed === 'object' && 'code' in parsed && typeof parsed.code === 'string'
-        ? parsed.code
-        : undefined;
-    throw new ApiError(response.status, message, code);
+    throw new ApiError(response.status, message);
   }
   return { data: parsed as T, forked };
 }
