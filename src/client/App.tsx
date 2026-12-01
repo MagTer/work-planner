@@ -32,6 +32,20 @@ async function fetchMeta(): Promise<MetaResponse> {
   return metaResponseSchema.parse(await response.json());
 }
 
+/**
+ * Today in the operations timezone, re-read every minute so a page left open over midnight moves
+ * its today marker, its *Jump to today* and the findings' `today` with the date (PR #8 review).
+ */
+function useToday(): string {
+  const read = () => todayInTimeZone(new Date(), OPERATIONS_TIME_ZONE);
+  const [today, setToday] = useState(read);
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(read()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return today;
+}
+
 type Panel = { kind: 'deploy'; date: string } | { kind: 'findings'; date: string | null } | null;
 
 function useViewState(today: string): [ViewState, (next: ViewState) => void] {
@@ -49,7 +63,7 @@ function useViewState(today: string): [ViewState, (next: ViewState) => void] {
 }
 
 export function App() {
-  const today = useMemo(() => todayInTimeZone(new Date(), OPERATIONS_TIME_ZONE), []);
+  const today = useToday();
   const [view, setView] = useViewState(today);
   const [panel, setPanel] = useState<Panel>(null);
   const [paintTool, setPaintTool] = useState<PaintTool>('off');
