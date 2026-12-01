@@ -243,12 +243,13 @@ export function Timeline(props: TimelineProps) {
     [snapshot.deploySlots, from, to],
   );
 
-  // The lead team of a week is the team of that week's deploy slot (earliest, if several).
-  const leadTeamByWeek = useMemo(() => {
-    const m = new Map<string, string>();
+  // The active deploy team of a week is the lead team of that week's earliest slot with one (K3
+  // in plan §8). The lane and the developer row both read this map, so they cannot disagree.
+  const leadSlotByWeek = useMemo(() => {
+    const m = new Map<string, DeploySlot>();
     for (const s of [...snapshot.deploySlots].sort((a, b) => a.deployDate.localeCompare(b.deployDate))) {
       const wk = isoWeekStart(s.deployDate);
-      if (s.leadTeamId && !m.has(wk)) m.set(wk, s.leadTeamId);
+      if (s.leadTeamId && !m.has(wk)) m.set(wk, s);
     }
     return m;
   }, [snapshot.deploySlots]);
@@ -325,12 +326,10 @@ export function Timeline(props: TimelineProps) {
     return marks;
   });
 
-  const leadWeekSpans = slotsInView
-    .filter((s) => s.leadTeamId)
-    .map((s) => {
-      const wk = isoWeekStart(s.deployDate);
-      return { id: s.id, startDate: wk, endDate: addDays(wk, 6), slot: s };
-    });
+  const leadWeekSpans = [...new Set(days.map(isoWeekStart))].flatMap((wk) => {
+    const s = leadSlotByWeek.get(wk);
+    return s ? [{ id: s.id, startDate: wk, endDate: addDays(wk, 6), slot: s }] : [];
+  });
 
   return (
     <div className="relative" style={{ width }}>
@@ -526,7 +525,7 @@ export function Timeline(props: TimelineProps) {
       />
       <Row label={t('row.leadTeamDevs')} days={n} dayWidth={dw} height={rowHeight}>
         {days.map((d, i) => {
-          const teamId = leadTeamByWeek.get(isoWeekStart(d));
+          const teamId = leadSlotByWeek.get(isoWeekStart(d))?.leadTeamId;
           const dev = teamId ? capacityByDate.get(d)?.teams.find((x) => x.teamId === teamId)?.developers : undefined;
           const sev = worstSeverity(lookups.lowCapacityByDate.get(d) ?? []);
           return (
