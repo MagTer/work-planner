@@ -1763,6 +1763,7 @@ export function registerApiRoutes(
             .select({ id: deploySlots.id })
             .from(deploySlots)
             .where(eq(deploySlots.workspaceId, ctx.workspace.id))
+            .orderBy(asc(deploySlots.id))
             .for('update');
 
           const index = await loadEngineIndex(ctx.workspace, tx);
