@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildApp } from './app.js';
+import { buildApp, PACKAGE_VERSION, SECURITY_HEADERS } from './app.js';
 import { loadConfig } from './config.js';
 
 describe('server config', () => {
@@ -52,11 +52,25 @@ describe('server scaffold routes', () => {
     await appThrow.close();
   });
 
-  it('returns application metadata on /api/meta', async () => {
-    const app = buildApp({ logger: false, version: '0.0.1' });
+  it('returns application metadata on /api/meta matching package.json by default', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+      version: string;
+    };
+    expect(PACKAGE_VERSION).toBe(pkg.version);
+
+    const app = buildApp({ logger: false });
     const res = await app.inject({ method: 'GET', url: '/api/meta' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ name: 'work-planner', version: '0.0.1' });
+    expect(res.json()).toEqual({ name: 'work-planner', version: pkg.version });
+    await app.close();
+  });
+
+  it('attaches hardened response security headers on every response', async () => {
+    const app = buildApp({ logger: false });
+    const res = await app.inject({ method: 'GET', url: '/api/meta' });
+    for (const [header, value] of SECURITY_HEADERS) {
+      expect(res.headers[header], header).toBe(value);
+    }
     await app.close();
   });
 

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyCookie from '@fastify/cookie';
@@ -42,6 +42,33 @@ export const DEFAULT_REDACT_PATHS = [
   'req.body.password',
 ] as const;
 
+export const SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ['x-content-type-options', 'nosniff'],
+  ['x-frame-options', 'DENY'],
+  ['referrer-policy', 'strict-origin-when-cross-origin'],
+  ['permissions-policy', 'camera=(), microphone=(), geolocation=()'],
+  [
+    'content-security-policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+  ],
+];
+
+function readPackageVersion(): string {
+  try {
+    const currentDir = dirname(fileURLToPath(import.meta.url));
+    const pkgPath = resolve(currentDir, '../../package.json');
+    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+    if (typeof parsed.version === 'string' && parsed.version.length > 0) {
+      return parsed.version;
+    }
+  } catch {
+    // Fallback handled below when running outside the repository layout.
+  }
+  return '0.0.0-unknown';
+}
+
+export const PACKAGE_VERSION = readPackageVersion();
+
 function defaultClientDir(): string {
   const currentDir = dirname(fileURLToPath(import.meta.url));
   return resolve(currentDir, '../client');
@@ -62,6 +89,15 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         : { level: loggerOption.level, redact: [...loggerOption.redact] },
     bodyLimit: 5 * 1024 * 1024,
     trustProxy: options.trustProxy ?? false,
+  });
+
+  app.addHook('onSend', async (_request, reply, payload) => {
+    for (const [header, value] of SECURITY_HEADERS) {
+      if (!reply.hasHeader(header)) {
+        reply.header(header, value);
+      }
+    }
+    return payload;
   });
 
   app.register(fastifyCookie);
@@ -89,7 +125,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   app.get('/api/meta', async () => {
     const body: MetaResponse = {
       name: 'work-planner',
-      version: options.version ?? '0.0.1',
+      version: options.version ?? PACKAGE_VERSION,
     };
     return body;
   });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Finding } from '../../shared/index.js';
+import { IMPORT_WARNING_CODES, type Finding, type ImportWarning } from '../../shared/index.js';
+import { describeImportWarning } from './importWarnings.js';
 import { en } from './en.js';
 import { describeFinding } from './findings.js';
 import { formatDate, formatMonthName, formatPercent, formatShortMonth, t } from './index.js';
@@ -132,5 +133,25 @@ describe('describeError', () => {
     );
     expect(describeError(new TypeError('Failed to fetch'))).toBe('the server could not be reached');
     expect(describeError(new Error('boom'))).toBe('unexpected error: boom');
+  });
+});
+
+describe('describeImportWarning', () => {
+  it('renders every import warning code with and without values or location, with no unfilled placeholders', () => {
+    for (const code of IMPORT_WARNING_CODES) {
+      const bare: ImportWarning = { code };
+      const rich: ImportWarning = {
+        code,
+        sheet: 'Vacations',
+        row: 12,
+        count: 3,
+        values: ['AO2', 'Carnival Monday'],
+      };
+      for (const sample of [bare, rich]) {
+        const text = describeImportWarning(sample);
+        expect(text, code).not.toMatch(/\{\w+\}/);
+        expect(text.length, code).toBeGreaterThan(5);
+      }
+    }
   });
 });

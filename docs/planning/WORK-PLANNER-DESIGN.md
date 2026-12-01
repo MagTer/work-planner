@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2, U3, U4, U5, U6]
+units_done: [U1, U2, U3, U4, U5, U6, U7]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -536,3 +536,23 @@ Q3 drill-down + Back, swimlane 2026, July drill-down + Back, create period with 
 and delete, bootstrap 2028 preview + apply, and adding a holiday entry in `DE`).
 **Not verified:** screen-reader traversal of the SVG wheel, touch interaction on narrow
 viewports, and printing the SVG wheel.
+
+---
+
+## 10. `U7` import/sandbox UI, container hardening, Playwright E2E & `v0.1.0` release (2026-12-01)
+
+Built across the client (`src/client/panels/SandboxBanner.tsx`, `AdminPanel.tsx`,
+`ImportPanel.tsx`, `src/client/i18n/importWarnings.ts`, `src/client/api.ts`,
+`src/client/App.tsx`), server (`src/server/app.ts`), container & release pipeline
+(`Dockerfile`, `.dockerignore`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`),
+and Playwright E2E suite (`playwright.config.ts`, `e2e/work-planner.spec.ts`).
+
+Design choices recorded here (open to reversal unless noted):
+
+- **Baseline security headers in Fastify (`R8`):** `buildApp()` attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and a strict `Content-Security-Policy` (allowing `style-src 'self' 'unsafe-inline'` for inline SVG/React positioning styles, with `script-src 'self'` and `frame-ancestors 'none'`) via an `onSend` hook as defense-in-depth alongside the `HTTPRoute` headers in `U8`.
+- **Dynamic package version (`release` skill):** `/api/meta` reads `package.json` at startup (`0.1.0`) instead of hardcoding a fallback string, and `.github/workflows/release.yml` refuses to publish a tag whose `vX.Y.Z` name does not match `package.json`.
+- **Import dry-run invariant:** Any change to the selected `.xlsx` file, anonymizer toggle, or target year clears the dry-run preview so a commit always matches what was previewed. Non-admin visitors have the anonymizer checkbox locked on; locking admin snaps it back on immediately. Binary import commits share the serialized `useWrite()` lock (`K7`) and refetch `workspace` before invalidating dependent queries so renumbered sandbox ids cannot trigger transient 404s.
+- **Multi-stage container (`R9`):** `Dockerfile` uses `node:22-alpine` (`builder`, `prod-deps`, `runtime`), copies only production `node_modules`, `dist/`, `package.json`, and `drizzle/`, and runs as numeric `USER 1001:1001` with zero runtime disk writes (`readOnlyRootFilesystem: true` verified).
+- **GHCR release (`D5`, `home-server:ADR-041`):** `.github/workflows/release.yml` builds `linux/amd64` with `provenance: false` on `v*` tags and pushes `ghcr.io/magter/work-planner:v<version>` and `:sha-<short>`.
+
+**Verified 2026-12-01:** `npm run typecheck`, `REQUIRE_DB_TESTS=1 npm test` (14 test files / 171 tests against Postgres 16.14, including `describeImportWarning` for every `ImportWarningCode`, dynamic `/api/meta` version, and security headers), `npm run build`, Playwright E2E suite (`e2e/work-planner.spec.ts`: 3/3 passed — Årshjul → December 2026 collision drill-down → drag-painted absence edit → sandbox banner & reset; `.xlsx` dry-run preview with forced visitor anonymization, commit, zero-leak verification & `.xlsx`/`.json` export; admin wrong-password rejection, unlock, unanonymized preview toggle & re-lock), and hardened Docker run (`--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--user 1001:1001`) answering `200` on `/health`, `/api/meta` (`0.1.0`), `/`, and `/api/export.xlsx` with JSON stdout logs.

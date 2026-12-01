@@ -1,0 +1,17 @@
+.git
+.github
+.agent-state.md
+.env
+.env.*
+node_modules
+dist
+coverage
+e2e
+playwright-report
+test-results
+docs
+*.md
+*.tsbuildinfo
+playwright.config.ts
+vitest.config.ts
+drizzle.config.ts

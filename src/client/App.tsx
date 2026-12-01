@@ -40,8 +40,11 @@ import { SwimlaneView } from './annual/SwimlaneView.js';
 import { buildWeekHeatSummaries, yearEnd, yearStart } from './annual/wheelGeometry.js';
 import type { NameLookup } from './i18n/findings.js';
 import { formatDate, t } from './i18n/index.js';
+import { AdminPanel } from './panels/AdminPanel.js';
 import { DeployPanel } from './panels/DeployPanel.js';
 import { FindingsPanel } from './panels/FindingsPanel.js';
+import { ImportPanel } from './panels/ImportPanel.js';
+import { SandboxBanner } from './panels/SandboxBanner.js';
 import { filterOptions, filterPeople, implicatedPeople, orderPeople } from './timeline/people.js';
 import { Timeline, type PaintStroke, type PaintTool } from './timeline/Timeline.js';
 import { Toolbar } from './timeline/Toolbar.js';
@@ -81,6 +84,8 @@ type Panel =
   | { kind: 'period-edit'; itemId: string }
   | { kind: 'bootstrap' }
   | { kind: 'holidays' }
+  | { kind: 'import' }
+  | { kind: 'admin' }
   | null;
 
 function useAppRoute(today: string): [AppRoute, (next: AppRoute) => void] {
@@ -396,23 +401,51 @@ export function App() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           {writer.busy && <span className="text-slate-500">{t('app.saving')}</span>}
           {session && (
-            <span
-              className={`rounded-full px-3 py-1 font-medium ${
-                session.mode === 'sandbox' ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              {session.mode === 'sandbox'
-                ? t('app.mode.sandbox', {
-                    expires: session.sandboxExpiresAt
-                      ? formatDate(session.sandboxExpiresAt.slice(0, 10))
-                      : t('cell.unknown'),
-                  })
-                : t('app.mode.canonical')}
-              {session.isAdmin ? t('app.mode.adminSuffix', { admin: t('app.mode.admin') }) : ''}
-            </span>
+            <>
+              <button
+                type="button"
+                aria-expanded={panel?.kind === 'import'}
+                className={`rounded border px-2.5 py-1 font-medium ${
+                  panel?.kind === 'import'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+                onClick={() => setPanel(panel?.kind === 'import' ? null : { kind: 'import' })}
+              >
+                {t('header.importExport')}
+              </button>
+              <button
+                type="button"
+                aria-expanded={panel?.kind === 'admin'}
+                className={`rounded border px-2.5 py-1 font-medium ${
+                  panel?.kind === 'admin'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : session.isAdmin
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+                onClick={() => setPanel(panel?.kind === 'admin' ? null : { kind: 'admin' })}
+              >
+                {session.isAdmin ? t('header.admin') : t('header.adminUnlock')}
+              </button>
+              <span
+                className={`rounded-full px-3 py-1 font-medium ${
+                  session.mode === 'sandbox' ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {session.mode === 'sandbox'
+                  ? t('app.mode.sandbox', {
+                      expires: session.sandboxExpiresAt
+                        ? formatDate(session.sandboxExpiresAt.slice(0, 10))
+                        : t('cell.unknown'),
+                    })
+                  : t('app.mode.canonical')}
+                {session.isAdmin ? t('app.mode.adminSuffix', { admin: t('app.mode.admin') }) : ''}
+              </span>
+            </>
           )}
           <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
             {meta.isLoading
@@ -423,6 +456,18 @@ export function App() {
           </span>
         </div>
       </header>
+
+      {session && (
+        <SandboxBanner
+          session={session}
+          writer={writer}
+          onOpenAdmin={() => setPanel({ kind: 'admin' })}
+          onResetDone={() => {
+            setPanel(null);
+            writer.dismissForkedNotice();
+          }}
+        />
+      )}
 
       {snapshot && route.tab === 'timeline' && (
         <Toolbar
@@ -603,6 +648,23 @@ export function App() {
             year={annualView.year}
             defaultCalendarCode={opsCalendarCode}
             writer={writer}
+            onClose={() => setPanel(null)}
+          />
+        )}
+        {session && panel?.kind === 'import' && (
+          <ImportPanel
+            session={session}
+            writer={writer}
+            onClose={() => setPanel(null)}
+          />
+        )}
+        {session && panel?.kind === 'admin' && (
+          <AdminPanel
+            session={session}
+            writer={writer}
+            onWorkspaceReplaced={() => {
+              writer.dismissForkedNotice();
+            }}
             onClose={() => setPanel(null)}
           />
         )}
