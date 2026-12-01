@@ -74,10 +74,10 @@ export function AdminPanel(props: {
   return (
     <PanelFrame title={t('adminPanel.title')} onClose={props.onClose}>
       {!session.isAdmin ? (
-        <form className="space-y-3" onSubmit={(e) => void handleLogin(e)}>
-          <p className="text-xs text-slate-600">{t('adminPanel.intro')}</p>
+        <form className="space-y-3.5" onSubmit={(e) => void handleLogin(e)}>
+          <p className="text-xs leading-relaxed text-slate-600">{t('adminPanel.intro')}</p>
 
-          <label className="block text-xs text-slate-700">
+          <label className="block text-xs font-medium text-slate-700">
             {t('adminPanel.password')}
             <input
               type="password"
@@ -87,12 +87,12 @@ export function AdminPanel(props: {
                 setPassword(e.target.value);
                 if (loginError) setLoginError(null);
               }}
-              className="mt-1 block w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+              className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 shadow-2xs focus:border-slate-400 focus:outline-none"
             />
           </label>
 
           {loginError && (
-            <p role="alert" className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800">
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
               {loginError}
             </p>
           )}
@@ -100,16 +100,16 @@ export function AdminPanel(props: {
           <button
             type="submit"
             disabled={submitting || writer.busy}
-            className="w-full rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:opacity-50"
           >
             {submitting ? t('adminPanel.unlocking') : t('adminPanel.unlock')}
           </button>
         </form>
       ) : (
         <div className="space-y-4">
-          <div className="space-y-2 rounded border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+          <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs text-emerald-950">
             <p className="font-semibold">{t('adminPanel.unlockedBadge')}</p>
-            <p>
+            <p className="leading-relaxed">
               {session.mode === 'canonical'
                 ? t('adminPanel.targetCanonical')
                 : t('adminPanel.targetSandbox')}
@@ -118,7 +118,7 @@ export function AdminPanel(props: {
               <button
                 type="button"
                 disabled={writer.busy}
-                className="rounded border border-emerald-400 bg-white px-2.5 py-1 text-xs font-medium text-emerald-950 hover:bg-emerald-100 disabled:opacity-50"
+                className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-950 shadow-2xs hover:bg-emerald-100 disabled:opacity-50"
                 onClick={() => void handleResetSandbox()}
               >
                 {t('adminPanel.resetSandbox')}
@@ -126,15 +126,15 @@ export function AdminPanel(props: {
             )}
           </div>
 
-          <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
+          <div className="space-y-2.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 text-xs">
             <h3 className="font-semibold text-slate-900">{t('adminPanel.resetCanonicalHeading')}</h3>
-            <p className="text-slate-600">{t('adminPanel.resetCanonicalHint')}</p>
+            <p className="leading-relaxed text-slate-600">{t('adminPanel.resetCanonicalHint')}</p>
             {confirmCanonicalReset ? (
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={writer.busy}
-                  className="rounded bg-red-700 px-2.5 py-1 font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                  className="rounded-lg bg-red-700 px-2.5 py-1 font-medium text-white shadow-2xs hover:bg-red-800 disabled:opacity-50"
                   onClick={() => void handleResetCanonical()}
                 >
                   {t('adminPanel.resetCanonicalConfirm')}
@@ -142,7 +142,7 @@ export function AdminPanel(props: {
                 <button
                   type="button"
                   disabled={writer.busy}
-                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   onClick={() => setConfirmCanonicalReset(false)}
                 >
                   {t('adminPanel.cancel')}
@@ -152,7 +152,7 @@ export function AdminPanel(props: {
               <button
                 type="button"
                 disabled={writer.busy}
-                className="rounded border border-red-300 bg-white px-2.5 py-1 font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                className="rounded-lg border border-red-200 bg-white px-2.5 py-1 font-medium text-red-700 shadow-2xs hover:bg-red-50 disabled:opacity-50"
                 onClick={() => {
                   setCanonicalResetDone(false);
                   setConfirmCanonicalReset(true);
@@ -171,7 +171,7 @@ export function AdminPanel(props: {
           <button
             type="button"
             disabled={writer.busy}
-            className="w-full rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-50"
             onClick={() => void handleLogout()}
           >
             {t('adminPanel.lock')}

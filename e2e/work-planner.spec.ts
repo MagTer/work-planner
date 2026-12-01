@@ -40,7 +40,7 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     await expect(page).toHaveURL(/zoom=6w/);
 
     // 3. Collision drill-down: open warnings panel and jump to a colliding deploy slot
-    const warningsBtn = page.getByRole('button', { name: /^Warnings \(\d+\)$/ });
+    const warningsBtn = page.getByTestId('timeline-toolbar').getByRole('button', { name: /^Warnings \(\d+\)$/ });
     await expect(warningsBtn).toBeVisible();
     await warningsBtn.click();
     await expect(page.getByRole('heading', { name: 'Warnings' })).toBeVisible();
@@ -50,6 +50,7 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     await page.getByRole('button', { name: 'Close' }).click();
 
     // 4. Absence edit: drag-paint a 2-day vacation on Oskar Nyström (2–3 Dec 2026), forking a private sandbox
+    await page.getByRole('button', { name: 'Paint absences', exact: true }).click();
     await page.getByRole('button', { name: 'Vacation', exact: true }).click();
     const startCell = page.locator('[title="Oskar Nyström, 2 Dec 2026: available"]');
     const endCell = page.locator('[title="Oskar Nyström, 3 Dec 2026: available"]');

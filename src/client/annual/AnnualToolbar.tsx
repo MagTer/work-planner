@@ -28,9 +28,10 @@ const LAYOUT_KEY: Record<AnnualLayout, MessageKey> = {
   swimlane: 'annual.layout.swimlane',
 };
 
-const button =
-  'rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50';
-const select = 'rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-800';
+const pillSelect =
+  'rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:border-slate-300 focus:border-slate-400 focus:outline-none';
+const secondaryBtn =
+  'rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-50';
 
 export function AnnualToolbar(props: {
   state: AnnualViewState;
@@ -44,82 +45,75 @@ export function AnnualToolbar(props: {
   const filtered = state.area !== null || state.stream !== null;
 
   return (
-    <div className="space-y-2 border-b border-slate-200 bg-white px-4 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/90 bg-white px-4 py-2">
+      {/* Left: Year stepper + layout segmented control */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
           <button
             type="button"
-            className={button}
+            className="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-white hover:text-slate-900"
             title={t('annual.prevYear')}
             aria-label={t('annual.prevYear')}
             onClick={() => onChange({ ...state, year: clampYear(state.year - 1) })}
           >
             {t('nav.prevWeekGlyph')}
           </button>
-          <span className="min-w-14 text-center text-sm font-semibold text-slate-900" title={t('annual.keys')}>
-            {state.year}
+          <span
+            className="min-w-14 px-2 text-center text-xs font-semibold text-slate-900 tabular-nums"
+            title={t('annual.keys')}
+          >
+            {String(state.year)}
           </span>
           <button
             type="button"
-            className={button}
+            className="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-white hover:text-slate-900"
             title={t('annual.nextYear')}
             aria-label={t('annual.nextYear')}
             onClick={() => onChange({ ...state, year: clampYear(state.year + 1) })}
           >
             {t('nav.nextWeekGlyph')}
           </button>
-          {state.year !== props.currentYear && (
-            <button
-              type="button"
-              className={`${button} font-semibold`}
-              onClick={() => onChange({ ...state, year: props.currentYear })}
-            >
-              {t('annual.thisYear')}
-            </button>
-          )}
-
-          <span className="ml-3 text-xs text-slate-500">{t('annual.layout.label')}</span>
-          <div className="flex">
-            {ANNUAL_LAYOUTS.map((layout) => (
-              <button
-                key={layout}
-                type="button"
-                aria-pressed={state.layout === layout}
-                className={`border border-slate-300 px-2.5 py-1 text-xs first:rounded-l last:rounded-r ${
-                  state.layout === layout
-                    ? 'bg-slate-800 text-white'
-                    : 'bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-                onClick={() => onChange({ ...state, layout })}
-              >
-                {t(LAYOUT_KEY[layout])}
-              </button>
-            ))}
-          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {state.year !== props.currentYear && (
           <button
             type="button"
-            className="rounded bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700"
-            onClick={props.onNewPeriod}
+            className={secondaryBtn}
+            onClick={() => onChange({ ...state, year: props.currentYear })}
           >
-            {t('annual.action.newPeriod')}
+            {t('annual.thisYear')}
           </button>
-          <button type="button" className={button} onClick={props.onOpenBootstrap}>
-            {t('annual.action.bootstrap')}
-          </button>
-          <button type="button" className={button} onClick={props.onOpenHolidays}>
-            {t('annual.action.holidays')}
-          </button>
+        )}
+
+        <div
+          className="flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+          role="group"
+          aria-label={t('annual.layout.label')}
+        >
+          {ANNUAL_LAYOUTS.map((layout) => (
+            <button
+              key={layout}
+              type="button"
+              aria-pressed={state.layout === layout}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                state.layout === layout
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              onClick={() => onChange({ ...state, layout })}
+            >
+              {t(LAYOUT_KEY[layout])}
+            </button>
+          ))}
         </div>
       </div>
 
+      {/* Center: Filters */}
       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
         <label className="flex items-center gap-1">
-          {t('annual.filter.area')}
+          <span className="text-slate-500">{t('annual.filter.area')}</span>
           <select
-            className={select}
+            className={pillSelect}
             value={state.area ?? ''}
             onChange={(e) => onChange({ ...state, area: (e.target.value || null) as ProcessArea | null })}
           >
@@ -132,9 +126,9 @@ export function AnnualToolbar(props: {
           </select>
         </label>
         <label className="flex items-center gap-1">
-          {t('annual.filter.stream')}
+          <span className="text-slate-500">{t('annual.filter.stream')}</span>
           <select
-            className={select}
+            className={pillSelect}
             value={state.stream ?? ''}
             onChange={(e) => onChange({ ...state, stream: (e.target.value || null) as PlanningStream | null })}
           >
@@ -149,12 +143,29 @@ export function AnnualToolbar(props: {
         {filtered && (
           <button
             type="button"
-            className={button}
+            className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
             onClick={() => onChange({ ...state, area: null, stream: null })}
           >
             {t('annual.filter.clear')}
           </button>
         )}
+      </div>
+
+      {/* Right: Actions */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-slate-800"
+          onClick={props.onNewPeriod}
+        >
+          {t('annual.action.newPeriod')}
+        </button>
+        <button type="button" className={secondaryBtn} onClick={props.onOpenBootstrap}>
+          {t('annual.action.bootstrap')}
+        </button>
+        <button type="button" className={secondaryBtn} onClick={props.onOpenHolidays}>
+          {t('annual.action.holidays')}
+        </button>
       </div>
     </div>
   );

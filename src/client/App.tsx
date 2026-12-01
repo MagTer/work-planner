@@ -356,50 +356,56 @@ export function App() {
   const selectedPeriodItem = selectedPeriodId ? (itemsById.get(selectedPeriodId) ?? null) : null;
 
   return (
-    <div className="flex h-screen flex-col bg-slate-50 text-slate-900">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
-        <div className="flex flex-wrap items-center gap-4">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">{t('app.title')}</h1>
-            <p className="text-xs text-slate-500">{t('app.subtitle')}</p>
+    <div className="flex h-screen flex-col bg-[#f4f6f9] text-slate-900">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/90 bg-white px-4 py-2">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white shadow-2xs"
+            aria-hidden="true"
+          >
+            {t('app.brandMark')}
           </div>
-
-          <nav className="flex" aria-label={t('app.title')}>
-            <button
-              type="button"
-              aria-pressed={route.tab === 'timeline'}
-              className={`rounded-l border border-slate-300 px-3 py-1 text-xs font-medium ${
-                route.tab === 'timeline'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-              onClick={() => {
-                if (route.tab === 'timeline') return;
-                setPanel(null);
-                setRoute({ tab: 'timeline', timeline: lastTimelineRef.current });
-              }}
-            >
-              {t('tab.timeline')}
-            </button>
-            <button
-              type="button"
-              aria-pressed={route.tab === 'annual'}
-              className={`rounded-r border border-l-0 border-slate-300 px-3 py-1 text-xs font-medium ${
-                route.tab === 'annual'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-              onClick={() => {
-                if (route.tab === 'annual') return;
-                setPanel(null);
-                setPaintTool('off');
-                setRoute({ tab: 'annual', annual: lastAnnualRef.current });
-              }}
-            >
-              {t('tab.annual')}
-            </button>
-          </nav>
+          <h1 className="text-sm font-semibold tracking-tight text-slate-900">{t('app.title')}</h1>
         </div>
+
+        <nav
+          className="flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+          aria-label={t('app.title')}
+        >
+          <button
+            type="button"
+            aria-pressed={route.tab === 'timeline'}
+            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+              route.tab === 'timeline'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+            onClick={() => {
+              if (route.tab === 'timeline') return;
+              setPanel(null);
+              setRoute({ tab: 'timeline', timeline: lastTimelineRef.current });
+            }}
+          >
+            {t('tab.timeline')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={route.tab === 'annual'}
+            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+              route.tab === 'annual'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+            onClick={() => {
+              if (route.tab === 'annual') return;
+              setPanel(null);
+              setPaintTool('off');
+              setRoute({ tab: 'annual', annual: lastAnnualRef.current });
+            }}
+          >
+            {t('tab.annual')}
+          </button>
+        </nav>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {writer.busy && <span className="text-slate-500">{t('app.saving')}</span>}
@@ -408,10 +414,10 @@ export function App() {
               <button
                 type="button"
                 aria-expanded={panel?.kind === 'import'}
-                className={`rounded border px-2.5 py-1 font-medium ${
+                className={`rounded-lg border px-2.5 py-1 font-medium shadow-2xs transition-colors ${
                   panel?.kind === 'import'
                     ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
                 onClick={() => setPanel(panel?.kind === 'import' ? null : { kind: 'import' })}
               >
@@ -420,20 +426,22 @@ export function App() {
               <button
                 type="button"
                 aria-expanded={panel?.kind === 'admin'}
-                className={`rounded border px-2.5 py-1 font-medium ${
+                className={`rounded-lg border px-2.5 py-1 font-medium shadow-2xs transition-colors ${
                   panel?.kind === 'admin'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : session.isAdmin
                       ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
                 onClick={() => setPanel(panel?.kind === 'admin' ? null : { kind: 'admin' })}
               >
                 {session.isAdmin ? t('header.admin') : t('header.adminUnlock')}
               </button>
               <span
-                className={`rounded-full px-3 py-1 font-medium ${
-                  session.mode === 'sandbox' ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'
+                className={`rounded-full px-2.5 py-1 font-medium ${
+                  session.mode === 'sandbox'
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-slate-100 text-slate-600'
                 }`}
               >
                 {session.mode === 'sandbox'
@@ -447,7 +455,7 @@ export function App() {
               </span>
             </>
           )}
-          <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
+          <span className="rounded-full bg-slate-100/80 px-2.5 py-1 text-[11px] text-slate-500 tabular-nums">
             {meta.isLoading
               ? t('app.connecting')
               : meta.isError
@@ -477,8 +485,10 @@ export function App() {
           options={options}
           shown={shownPeople.length}
           total={ordered.length}
+          findings={timelineFindings.isError ? undefined : timelineFindings.data?.findings}
           paintTool={paintTool}
           onPaintTool={setPaintTool}
+          onOpenFindings={() => setPanel({ kind: 'findings', date: null })}
           onToday={() => setTimelineView({ ...route.timeline, ...todayView(today, route.timeline.zoom) })}
           onShift={(step, dir) => setTimelineView(shiftView(route.timeline, step, dir))}
           onZoom={(zoom) => setTimelineView({ ...route.timeline, zoom })}
@@ -498,17 +508,27 @@ export function App() {
       )}
 
       {loadError.map((msg) => (
-        <div key={msg} role="alert" className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
+        <div
+          key={msg}
+          role="alert"
+          className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800"
+        >
           {msg}
         </div>
       ))}
       {unknownCalendar && (
-        <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+        <div
+          role="alert"
+          className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900"
+        >
           {t('findings.unknownCalendar', { code: unknownCalendar.calendarCode })}
         </div>
       )}
       {writer.error && (
-        <div role="alert" className="flex justify-between border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
+        <div
+          role="alert"
+          className="flex justify-between border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800"
+        >
           <span>{t('app.saveFailed', { error: describeError(writer.error) })}</span>
           <button type="button" className="text-xs underline" onClick={writer.clearError}>
             {t('app.dismiss')}
@@ -516,7 +536,10 @@ export function App() {
         </div>
       )}
       {writer.refusedNotice && (
-        <div role="alert" className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+        <div
+          role="alert"
+          className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900"
+        >
           <span>{t('app.writeRefused')}</span>
           <button type="button" className="text-xs underline" onClick={writer.dismissRefusedNotice}>
             {t('app.dismiss')}
@@ -524,9 +547,9 @@ export function App() {
         </div>
       )}
       {writer.forkedNotice && (
-        <div className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+        <div className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900">
           <span>{t('app.forked')}</span>
-          <button type="button" className="text-xs underline" onClick={writer.dismissForkedNotice}>
+          <button type="button" className="text-xs font-medium underline" onClick={writer.dismissForkedNotice}>
             {t('app.dismiss')}
           </button>
         </div>

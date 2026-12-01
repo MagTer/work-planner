@@ -3,8 +3,8 @@
 // Placeholders are `{name}` and are filled by `t()`.
 
 export const en = {
+  'app.brandMark': 'W',
   'app.title': 'Work Planner',
-  'app.subtitle': 'Operational timeline, absences and deploy planning',
   'app.connecting': 'Connecting…',
   'app.apiOffline': 'API offline',
   'app.version': '{name} v{version}',
@@ -46,6 +46,8 @@ export const en = {
   'filter.role': 'Role',
   'filter.manager': 'Manager',
   'filter.country': 'Country',
+  'filter.more': 'More',
+  'filter.moreActive': 'More ({count})',
   'filter.any': 'All',
   'filter.collisionsOnly': 'Collisions only',
   'filter.clear': 'Clear filters',
@@ -54,6 +56,8 @@ export const en = {
   'paint.label': 'Paint absences',
   'paint.off': 'Select',
   'paint.erase': 'Erase',
+  'paint.done': 'Done',
+  'paint.active': 'Brush: {tool}',
   'paint.hint': 'Drag across a person’s days to paint; Erase removes absences in the range.',
 
   'band.operations': 'Operations',

@@ -7,6 +7,7 @@ import {
   type Team,
 } from '../../shared/index.js';
 import { packLanes } from './lanes.js';
+import { personAvatarClass, personInitials, shareStyle, worstSeverity } from './styles.js';
 import { filterPeople, implicatedPeople, orderPeople, primaryTeamId } from './people.js';
 import {
   EMPTY_FILTER,
@@ -181,5 +182,27 @@ describe('people rows', () => {
     // Bo: preliminary away, developer of the short team. Eve: developer there but present.
     // Cid: the lead named. Ann: away, holds the breached role.
     expect([...implicatedPeople(findings, index)].sort()).toEqual([uuid(1), uuid(2), uuid(3)]);
+  });
+});
+
+describe('hybrid timeline style tokens (work-planner:VISUAL-REFRESH-U1)', () => {
+  it('leaves 100% availability pure white and shades partial absence monotonically', () => {
+    expect(shareStyle(1)).toEqual({});
+    expect(shareStyle(1.2)).toEqual({});
+    const mild = shareStyle(0.75);
+    const heavy = shareStyle(0.25);
+    const zero = shareStyle(0);
+    expect(mild.backgroundColor).toBe('rgba(148, 163, 184, 0.095)');
+    expect(heavy.backgroundColor).toBe('rgba(148, 163, 184, 0.205)');
+    expect(zero.backgroundColor).toBe('rgba(148, 163, 184, 0.26)');
+  });
+
+  it('computes deterministic initials, pastel avatar classes and worst severity', () => {
+    expect(personInitials('Oskar Nyström')).toBe('ON');
+    expect(personInitials('Anna-Karin Ek')).toBe('AE');
+    expect(personAvatarClass('Oskar Nyström')).toBe(personAvatarClass('Oskar Nyström'));
+    expect(worstSeverity([])).toBeNull();
+    expect(worstSeverity(['info', 'warning'])).toBe('warning');
+    expect(worstSeverity(['warning', 'error', 'info'])).toBe('error');
   });
 });

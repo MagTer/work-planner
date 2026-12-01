@@ -156,7 +156,7 @@ export function ImportPanel(props: {
 
   return (
     <PanelFrame title={t('importPanel.title')} onClose={props.onClose}>
-      <p className="text-xs text-slate-600">{t('importPanel.intro')}</p>
+      <p className="text-xs leading-relaxed text-slate-600">{t('importPanel.intro')}</p>
 
       <div className="space-y-3">
         <label className="block text-xs font-medium text-slate-700">
@@ -165,41 +165,41 @@ export function ImportPanel(props: {
             type="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={handleFileChange}
-            className="mt-1 block w-full cursor-pointer rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-800 hover:file:bg-slate-200"
+            className="mt-1 block w-full cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 shadow-2xs file:mr-2.5 file:rounded-md file:border-0 file:bg-slate-100 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-slate-800 hover:file:bg-slate-200"
           />
         </label>
 
         {file && (
-          <p className="text-xs text-slate-600">
+          <p className="text-xs text-slate-600 tabular-nums">
             {t('importPanel.fileSelected', { name: file.name, size: formatFileSize(file.size) })}
           </p>
         )}
 
         {fileError && (
-          <p role="alert" className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800">
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
             {fileError}
           </p>
         )}
 
-        <div className="rounded border border-slate-200 bg-slate-50 p-2.5 text-xs">
+        <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 text-xs">
           <label className="flex items-start gap-2 font-medium text-slate-800">
             <input
               type="checkbox"
               checked={effectiveAnonymize}
               disabled={!session.isAdmin}
               onChange={(e) => setAnonymize(e.target.checked)}
-              className="mt-0.5"
+              className="mt-0.5 accent-slate-900"
             />
             <span>{t('importPanel.anonymizeLabel')}</span>
           </label>
-          <p className="mt-1 pl-5 text-[11px] text-slate-600">
+          <p className="mt-1 pl-5 text-[11px] leading-relaxed text-slate-600">
             {session.isAdmin
               ? t('importPanel.anonymizeAdminHint')
               : t('importPanel.anonymizeForced')}
           </p>
         </div>
 
-        <label className="block text-xs text-slate-700">
+        <label className="block text-xs font-medium text-slate-700">
           {t('importPanel.targetYear')}
           <input
             type="number"
@@ -208,14 +208,14 @@ export function ImportPanel(props: {
             placeholder={t('importPanel.targetYearPlaceholder')}
             value={targetYearInput}
             onChange={(e) => setTargetYearInput(e.target.value)}
-            className="mt-1 block w-32 rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900"
+            className="mt-1 block w-32 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 shadow-2xs tabular-nums focus:border-slate-400 focus:outline-none"
           />
         </label>
 
         <button
           type="button"
           disabled={!file || previewing || writer.busy}
-          className="w-full rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-50"
           onClick={() => void handlePreview()}
         >
           {previewing ? t('importPanel.previewing') : t('importPanel.previewButton')}
@@ -223,7 +223,7 @@ export function ImportPanel(props: {
       </div>
 
       {previewError && (
-        <p role="alert" className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800">
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
           {previewError}
         </p>
       )}
@@ -232,7 +232,7 @@ export function ImportPanel(props: {
         <div
           role="status"
           data-testid="import-success"
-          className="space-y-1 rounded border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-950"
+          className="space-y-1 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-950"
         >
           <p className="font-medium">
             {t('importPanel.commitDone', {
@@ -254,12 +254,12 @@ export function ImportPanel(props: {
       {preview && (
         <div
           data-testid="import-preview"
-          className="space-y-3 rounded border border-slate-200 bg-slate-50 p-3 text-xs"
+          className="space-y-3 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 text-xs"
         >
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <h3 className="font-semibold text-slate-900">{t('importPanel.previewHeading')}</h3>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                 preview.response.report.anonymized
                   ? 'bg-emerald-100 text-emerald-900'
                   : 'bg-amber-100 text-amber-900'
@@ -272,7 +272,7 @@ export function ImportPanel(props: {
           </div>
 
           {preview.response.report.targetYear !== null && (
-            <p className="text-[11px] text-slate-600">
+            <p className="text-[11px] text-slate-600 tabular-nums">
               {t('importPanel.targetYearDetected', { year: String(preview.response.report.targetYear) })}
             </p>
           )}
@@ -283,7 +283,7 @@ export function ImportPanel(props: {
               {preview.response.report.sheets.map((s) => (
                 <span
                   key={s.name}
-                  className={`rounded px-1.5 py-0.5 text-[11px] ${
+                  className={`rounded-md px-2 py-0.5 text-[11px] ${
                     s.status === 'read'
                       ? 'bg-white text-slate-800 ring-1 ring-slate-200'
                       : 'bg-amber-100 text-amber-900'
@@ -299,57 +299,67 @@ export function ImportPanel(props: {
 
           <div>
             <p className="mb-1 text-[11px] font-medium text-slate-600">{t('importPanel.countsHeading')}</p>
-            <table className="w-full border-collapse rounded bg-white text-[11px]">
+            <table className="w-full border-collapse overflow-hidden rounded-lg bg-white text-[11px] tabular-nums ring-1 ring-slate-200/80">
               <thead>
-                <tr className="border-b border-slate-200 text-left text-slate-500">
-                  <th className="px-2 py-1 font-medium">{t('importPanel.colEntity')}</th>
-                  <th className="px-2 py-1 text-right font-medium">{t('importPanel.colIncoming')}</th>
-                  <th className="px-2 py-1 text-right font-medium">{t('importPanel.colReplaced')}</th>
+                <tr className="border-b border-slate-100 text-left text-slate-500">
+                  <th className="px-2.5 py-1.5 font-medium">{t('importPanel.colEntity')}</th>
+                  <th className="px-2.5 py-1.5 text-right font-medium">{t('importPanel.colIncoming')}</th>
+                  <th className="px-2.5 py-1.5 text-right font-medium">{t('importPanel.colReplaced')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-800">
                 <tr>
-                  <td className="px-2 py-1">{t('importPanel.row.people')}</td>
-                  <td className="px-2 py-1 text-right font-medium">{formatNumber(preview.response.report.counts.people)}</td>
-                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.response.replaces.people)}</td>
+                  <td className="px-2.5 py-1.5">{t('importPanel.row.people')}</td>
+                  <td className="px-2.5 py-1.5 text-right font-medium">
+                    {formatNumber(preview.response.report.counts.people)}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-right text-slate-500">
+                    {formatNumber(preview.response.replaces.people)}
+                  </td>
                 </tr>
                 <tr>
-                  <td className="px-2 py-1">{t('importPanel.row.teams')}</td>
-                  <td className="px-2 py-1 text-right font-medium">
+                  <td className="px-2.5 py-1.5">{t('importPanel.row.teams')}</td>
+                  <td className="px-2.5 py-1.5 text-right font-medium">
                     {t('importPanel.row.teamsIncoming', {
                       total: preview.response.report.counts.teams,
                       rotation: preview.response.report.counts.rotationTeams,
                     })}
                   </td>
-                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.response.replaces.teams)}</td>
+                  <td className="px-2.5 py-1.5 text-right text-slate-500">
+                    {formatNumber(preview.response.replaces.teams)}
+                  </td>
                 </tr>
                 <tr>
-                  <td className="px-2 py-1">{t('importPanel.row.holidays')}</td>
-                  <td className="px-2 py-1 text-right font-medium">
+                  <td className="px-2.5 py-1.5">{t('importPanel.row.holidays')}</td>
+                  <td className="px-2.5 py-1.5 text-right font-medium">
                     {formatNumber(preview.response.report.counts.holidayEntries)}
                   </td>
-                  <td className="px-2 py-1 text-right text-slate-500">
+                  <td className="px-2.5 py-1.5 text-right text-slate-500">
                     {formatNumber(preview.response.replaces.holidayEntries)}
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-2 py-1">{t('importPanel.row.absences')}</td>
-                  <td className="px-2 py-1 text-right font-medium">{formatNumber(preview.response.report.counts.absences)}</td>
-                  <td className="px-2 py-1 text-right text-slate-500">{formatNumber(preview.response.replaces.absences)}</td>
+                  <td className="px-2.5 py-1.5">{t('importPanel.row.absences')}</td>
+                  <td className="px-2.5 py-1.5 text-right font-medium">
+                    {formatNumber(preview.response.report.counts.absences)}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-right text-slate-500">
+                    {formatNumber(preview.response.replaces.absences)}
+                  </td>
                 </tr>
                 <tr>
-                  <td className="px-2 py-1">{t('importPanel.row.deploySlots')}</td>
-                  <td className="px-2 py-1 text-right font-medium">
+                  <td className="px-2.5 py-1.5">{t('importPanel.row.deploySlots')}</td>
+                  <td className="px-2.5 py-1.5 text-right font-medium">
                     {formatNumber(preview.response.report.counts.deploySlots)}
                   </td>
-                  <td className="px-2 py-1 text-right text-slate-500">
+                  <td className="px-2.5 py-1.5 text-right text-slate-500">
                     {formatNumber(preview.response.replaces.deploySlots)}
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-2 py-1">{t('importPanel.row.planningItems')}</td>
-                  <td className="px-2 py-1 text-right font-medium">{formatNumber(incomingPlanningTotal)}</td>
-                  <td className="px-2 py-1 text-right text-slate-500">
+                  <td className="px-2.5 py-1.5">{t('importPanel.row.planningItems')}</td>
+                  <td className="px-2.5 py-1.5 text-right font-medium">{formatNumber(incomingPlanningTotal)}</td>
+                  <td className="px-2.5 py-1.5 text-right text-slate-500">
                     {formatNumber(preview.response.replaces.planningItems)}
                   </td>
                 </tr>
@@ -367,7 +377,7 @@ export function ImportPanel(props: {
                   return (
                     <span
                       key={status}
-                      className="rounded bg-white px-2 py-0.5 text-[11px] text-slate-700 ring-1 ring-slate-200"
+                      className="rounded-md bg-white px-2 py-0.5 text-[11px] text-slate-700 tabular-nums ring-1 ring-slate-200"
                     >
                       {t('importPanel.vacationCellItem', { label, count })}
                     </span>
@@ -384,7 +394,7 @@ export function ImportPanel(props: {
             {preview.response.report.warnings.length === 0 ? (
               <p className="text-[11px] text-slate-500">{t('importPanel.warningsNone')}</p>
             ) : (
-              <ul className="max-h-40 space-y-1 overflow-y-auto rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-950">
+              <ul className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950">
                 {preview.response.report.warnings.map((w, i) => (
                   <li key={`${w.code}-${w.sheet ?? ''}-${w.row ?? i}`}>{describeImportWarning(w)}</li>
                 ))}
@@ -395,7 +405,7 @@ export function ImportPanel(props: {
           <button
             type="button"
             disabled={writer.busy}
-            className="w-full rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:opacity-50"
             onClick={() => void handleCommit()}
           >
             {writer.busy
@@ -407,21 +417,21 @@ export function ImportPanel(props: {
         </div>
       )}
 
-      <div className="space-y-2 border-t border-slate-200 pt-4 text-xs">
+      <div className="space-y-2 border-t border-slate-100 pt-4 text-xs">
         <h3 className="font-semibold text-slate-900">{t('importPanel.exportHeading')}</h3>
-        <p className="text-slate-600">{t('importPanel.exportHint')}</p>
+        <p className="leading-relaxed text-slate-600">{t('importPanel.exportHint')}</p>
         <div className="flex flex-wrap gap-2">
           <a
             href="/api/export.xlsx"
             download="work-planner.xlsx"
-            className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50"
           >
             {t('importPanel.exportXlsx')}
           </a>
           <a
             href="/api/export.json"
             download="work-planner.json"
-            className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50"
           >
             {t('importPanel.exportJson')}
           </a>

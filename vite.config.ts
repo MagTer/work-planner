@@ -7,6 +7,9 @@ export default defineConfig({
   build: {
     outDir: 'dist/client',
     emptyOutDir: true,
+    // Keep self-hosted @fontsource-variable/inter WOFF2 subsets as files under /assets
+    // rather than data: URIs so strict CSP (font-src 'self') stays satisfied.
+    assetsInlineLimit: 0,
   },
   server: {
     port: 5173,

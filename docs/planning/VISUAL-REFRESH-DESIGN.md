@@ -1,6 +1,6 @@
 ---
 key: VISUAL-REFRESH
-status: signed
+status: in-progress
 purpose: Redesign the Work Planner interface into a calm, modern, exception-first workspace across the operational timeline, annual wheel and side drawers, then ship v0.2.0 to the lab PoC.
 touches: [work-planner, home-server]
 signed: 2026-12-01
@@ -20,7 +20,7 @@ units_after:
   U4: [U3]
   U5: [U4]
 units_merged: []
-units_done: []
+units_done: [U1]
 ---
 
 # VISUAL-REFRESH-DESIGN — Calm, exception-first UI redesign (`v0.2.0`)
