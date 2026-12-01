@@ -9,6 +9,7 @@ import {
   type RotationAssignment,
   type WorkspaceSnapshot,
 } from '../shared/index.js';
+import { t } from './i18n/index.js';
 
 export class ApiError extends Error {
   constructor(
@@ -17,6 +18,18 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+
+/**
+ * An error as the user reads it, through the catalogue. A server refusal keeps the server's own
+ * message (API data, English like every log and error message of the repository) with its
+ * status; a failed fetch says the server could not be reached instead of "TypeError: Failed to
+ * fetch".
+ */
+export function describeError(err: unknown): string {
+  if (err instanceof ApiError) return t('app.error.http', { detail: err.message, status: String(err.status) });
+  if (err instanceof TypeError) return t('app.error.network');
+  return t('app.error.unexpected', { detail: err instanceof Error ? err.message : String(err) });
 }
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<{ data: T; forked: boolean }> {

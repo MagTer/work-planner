@@ -116,3 +116,14 @@ describe('t', () => {
     expect(formatDate('2026-12-01')).toBe('1 Dec 2026');
   });
 });
+
+describe('describeError', () => {
+  it('words a server refusal, a failed fetch and anything else through the catalogue', async () => {
+    const { ApiError, describeError } = await import('../api.js');
+    expect(describeError(new ApiError(400, 'Team does not participate in the rotation'))).toBe(
+      'Team does not participate in the rotation (HTTP 400)',
+    );
+    expect(describeError(new TypeError('Failed to fetch'))).toBe('the server could not be reached');
+    expect(describeError(new Error('boom'))).toBe('unexpected error: boom');
+  });
+});

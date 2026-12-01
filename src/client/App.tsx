@@ -8,7 +8,7 @@ import {
   todayInTimeZone,
   type MetaResponse,
 } from '../shared/index.js';
-import { fetchCapacity, fetchFindings, fetchWorkspace, useWrite } from './api.js';
+import { describeError, fetchCapacity, fetchFindings, fetchWorkspace, useWrite } from './api.js';
 import type { NameLookup } from './i18n/findings.js';
 import { formatDate, t } from './i18n/index.js';
 import { DeployPanel } from './panels/DeployPanel.js';
@@ -136,9 +136,9 @@ export function App() {
 
   const session = snapshot?.session;
   const loadError = [
-    workspace.isError && t('app.loadFailed', { what: t('app.what.workspace'), error: String(workspace.error) }),
-    capacity.isError && t('app.loadFailed', { what: t('app.what.capacity'), error: String(capacity.error) }),
-    findings.isError && t('app.loadFailed', { what: t('app.what.findings'), error: String(findings.error) }),
+    workspace.isError && t('app.loadFailed', { what: t('app.what.workspace'), error: describeError(workspace.error) }),
+    capacity.isError && t('app.loadFailed', { what: t('app.what.capacity'), error: describeError(capacity.error) }),
+    findings.isError && t('app.loadFailed', { what: t('app.what.findings'), error: describeError(findings.error) }),
   ].filter(Boolean) as string[];
   const unknownCalendar = findings.data?.unknowns.find((u) => u.check === 'operations_calendar');
 
@@ -160,7 +160,7 @@ export function App() {
               {session.mode === 'sandbox'
                 ? t('app.mode.sandbox', { expires: session.sandboxExpiresAt ? formatDate(session.sandboxExpiresAt.slice(0, 10)) : t('cell.unknown') })
                 : t('app.mode.canonical')}
-              {session.isAdmin ? ` · ${t('app.mode.admin')}` : ''}
+              {session.isAdmin ? t('app.mode.adminSuffix', { admin: t('app.mode.admin') }) : ''}
             </span>
           )}
           <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
@@ -202,7 +202,7 @@ export function App() {
       )}
       {writer.error && (
         <div role="alert" className="flex justify-between border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
-          <span>{t('app.saveFailed', { error: writer.error.message })}</span>
+          <span>{t('app.saveFailed', { error: describeError(writer.error) })}</span>
           <button type="button" className="text-xs underline" onClick={writer.clearError}>
             {t('app.dismiss')}
           </button>

@@ -11,7 +11,7 @@ import {
   type RotationAssignment,
   type WorkspaceSnapshot,
 } from '../../shared/index.js';
-import { fetchLeadCandidates, previewRotation, type Writer } from '../api.js';
+import { describeError, fetchLeadCandidates, previewRotation, type Writer } from '../api.js';
 import { describeFinding, type NameLookup } from '../i18n/findings.js';
 import { formatDate, t, type MessageKey } from '../i18n/index.js';
 import { DEPLOY_KEY } from '../timeline/Timeline.js';
@@ -137,7 +137,7 @@ export function DeployPanel(props: {
         {!slot.leadTeamId && <p className="mt-2 text-xs text-slate-500">{t('deployPanel.needsTeam')}</p>}
         {candidates.isError && (
           <p className="mt-2 text-xs text-red-700">
-            {t('app.loadFailed', { what: t('app.what.candidates'), error: String(candidates.error) })}
+            {t('app.loadFailed', { what: t('app.what.candidates'), error: describeError(candidates.error) })}
           </p>
         )}
         {candidates.data && (
@@ -270,7 +270,7 @@ export function DeployPanel(props: {
               setPreviewError(null);
               previewRotation({ anchorSlotId: slot.id, teamId: rotTeam, position: rotPosition, deploysPerTeam: rotPerTeam })
                 .then(setPreview)
-                .catch((err: unknown) => setPreviewError(String(err)));
+                .catch((err: unknown) => setPreviewError(describeError(err)));
             }}
           >
             {t('deployPanel.preview')}

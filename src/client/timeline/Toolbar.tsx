@@ -31,19 +31,19 @@ export function Toolbar(props: {
     <div className="space-y-2 border-b border-slate-200 bg-white px-4 py-2">
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={button} onClick={() => props.onShift('page', -1)} title={t('nav.prevPage')}>
-          «
+          {t('nav.prevPageGlyph')}
         </button>
         <button type="button" className={button} onClick={() => props.onShift('week', -1)} title={t('nav.prevWeek')}>
-          ‹
+          {t('nav.prevWeekGlyph')}
         </button>
         <button type="button" className={`${button} font-semibold`} onClick={props.onToday}>
           {t('nav.today')}
         </button>
         <button type="button" className={button} onClick={() => props.onShift('week', 1)} title={t('nav.nextWeek')}>
-          ›
+          {t('nav.nextWeekGlyph')}
         </button>
         <button type="button" className={button} onClick={() => props.onShift('page', 1)} title={t('nav.nextPage')}>
-          »
+          {t('nav.nextPageGlyph')}
         </button>
         <span className="text-sm font-medium text-slate-800" title={t('nav.keys')}>
           {t('nav.range', { from: formatDate(props.view.from), to: formatDate(props.to) })}

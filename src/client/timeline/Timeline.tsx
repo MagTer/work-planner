@@ -311,7 +311,7 @@ export function Timeline(props: TimelineProps) {
 
   const describeItem = (item: PlanningItem) => {
     const base = t('cell.itemRange', { title: item.title, from: formatDate(item.startDate), to: formatDate(item.endDate) });
-    const withStream = `${t(STREAM_KEY[item.stream])}: ${base}`;
+    const withStream = t('cell.streamItem', { stream: t(STREAM_KEY[item.stream]), text: base });
     return item.isTentative ? t('cell.tentative', { title: withStream }) : withStream;
   };
 
@@ -454,8 +454,11 @@ export function Timeline(props: TimelineProps) {
               } ${sev ? SEVERITY_RING[sev] : ''}`}
               style={{ gridColumn: i + 1, gridRow: 1 }}
             >
-              {narrow ? '' : (team?.shortCode ?? t('cell.none'))}
-              {wide && lead ? ` · ${initials(lead.displayName)}` : ''}
+              {narrow
+                ? ''
+                : wide && lead
+                  ? t('cell.slotLabel', { team: team?.shortCode ?? t('cell.none'), lead: initials(lead.displayName) })
+                  : (team?.shortCode ?? t('cell.none'))}
             </button>
           );
         })}
@@ -627,12 +630,17 @@ export function Timeline(props: TimelineProps) {
               <div className="flex w-full items-center gap-1 overflow-hidden">
                 <span className="truncate font-medium text-slate-900">{p.displayName}</span>
                 <span className="shrink-0 text-[10px] text-slate-500">
-                  {p.role} · {cal?.code ?? t('cell.unknown')}
-                  {teamCodes.length > 0 ? ` · ${teamCodes.join('/')}` : ''}
+                  {teamCodes.length > 0
+                    ? t('row.personMetaTeams', { role: p.role, code: cal?.code ?? t('cell.unknown'), teams: teamCodes.join('/') })
+                    : t('row.personMeta', { role: p.role, code: cal?.code ?? t('cell.unknown') })}
                 </span>
               </div>
             }
-            title={`${p.displayName} — ${p.role}${p.managerName ? ` — ${p.managerName}` : ''}`}
+            title={
+              p.managerName
+                ? t('row.personTitleManager', { name: p.displayName, role: p.role, manager: p.managerName })
+                : t('row.personTitle', { name: p.displayName, role: p.role })
+            }
             days={n}
             dayWidth={dw}
             height={rowHeight}
