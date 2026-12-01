@@ -319,6 +319,9 @@ function cleanDisplayBaseTitle(title: string): string {
   return title.replace(MONTH_SUFFIX_RE, '').replace(/\s+/g, ' ').trim();
 }
 
+const MAX_PLANNING_TITLE_LEN = 160;
+const MAX_DEPLOY_COMMENT_LEN = 400;
+
 function formatOccurrenceTitle(
   templateTitle: string,
   templateStartYear: number,
@@ -328,13 +331,17 @@ function formatOccurrenceTitle(
 ): string {
   if (rule.kind === 'monthly_nth_weekday' && month !== undefined && MONTH_SUFFIX_RE.test(templateTitle)) {
     const base = cleanDisplayBaseTitle(templateTitle);
-    return `${base} \u2014 ${SHORT_MONTH_NAMES[month - 1]} ${year}`;
+    const suffix = ` \u2014 ${SHORT_MONTH_NAMES[month - 1]} ${year}`;
+    const maxBase = Math.max(1, MAX_PLANNING_TITLE_LEN - suffix.length);
+    return `${base.slice(0, maxBase).trimEnd()}${suffix}`.slice(0, MAX_PLANNING_TITLE_LEN);
   }
   if (YEAR_TOKEN_RE.test(templateTitle)) {
     const delta = year - templateStartYear;
-    return templateTitle.replace(YEAR_TOKEN_GLOBAL_RE, (m) => String(Number(m) + delta));
+    return templateTitle
+      .replace(YEAR_TOKEN_GLOBAL_RE, (m) => String(Number(m) + delta))
+      .slice(0, MAX_PLANNING_TITLE_LEN);
   }
-  return templateTitle;
+  return templateTitle.slice(0, MAX_PLANNING_TITLE_LEN);
 }
 
 export interface UnrecognizedRule {
@@ -578,8 +585,11 @@ export function planYearBootstrap(
       const leadTeamId = rotating.length > 0 ? rotating[teamIdx]!.id : null;
       const opsDay = opsIndex.operationsDay(date);
       const isHolidayClosed = !opsDay.isOperationalWorkday;
-      const holidayComment = isHolidayClosed
-        ? opsDay.holidays.filter((h) => h.kind !== 'school_break').map((h) => h.name).join(', ') || null
+      const rawHolidayComment = isHolidayClosed
+        ? opsDay.holidays.filter((h) => h.kind !== 'school_break').map((h) => h.name).join(', ')
+        : '';
+      const holidayComment = rawHolidayComment
+        ? rawHolidayComment.slice(0, MAX_DEPLOY_COMMENT_LEN)
         : null;
 
       deploySlotsToCreate.push({

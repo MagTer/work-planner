@@ -1576,6 +1576,7 @@ export function registerApiRoutes(
             .select({ id: deploySlots.id })
             .from(deploySlots)
             .where(eq(deploySlots.workspaceId, ctx.workspace.id))
+            .orderBy(asc(deploySlots.id))
             .for('update');
           const index = await loadEngineIndex(ctx.workspace, tx);
           const assignments = planRotation({
@@ -1780,8 +1781,15 @@ export function registerApiRoutes(
             );
           }
 
-          for (let i = 0; i < plan.planningItemsToCreate.length; i += BOOTSTRAP_INSERT_CHUNK) {
-            const chunk = plan.planningItemsToCreate.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
+          const validatedItems = plan.planningItemsToCreate.map((it) =>
+            createPlanningItemSchema.parse(it),
+          );
+          const validatedSlots = plan.deploySlotsToCreate.map((sl) =>
+            createDeploySlotSchema.parse(sl),
+          );
+
+          for (let i = 0; i < validatedItems.length; i += BOOTSTRAP_INSERT_CHUNK) {
+            const chunk = validatedItems.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
             await tx.insert(planningItems).values(
               chunk.map((it) => ({
                 workspaceId: ctx.workspace.id,
@@ -1800,8 +1808,8 @@ export function registerApiRoutes(
             );
           }
 
-          for (let i = 0; i < plan.deploySlotsToCreate.length; i += BOOTSTRAP_INSERT_CHUNK) {
-            const chunk = plan.deploySlotsToCreate.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
+          for (let i = 0; i < validatedSlots.length; i += BOOTSTRAP_INSERT_CHUNK) {
+            const chunk = validatedSlots.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
             await tx.insert(deploySlots).values(
               chunk.map((sl) => ({
                 workspaceId: ctx.workspace.id,

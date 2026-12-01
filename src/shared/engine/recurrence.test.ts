@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createDeploySlotSchema, createPlanningItemSchema } from '../types.js';
 import { WorkspaceBuilder } from './__fixtures__/workspace.js';
 import {
   expandParsedRule,
@@ -338,5 +339,39 @@ describe('planYearBootstrap', () => {
       deploysPerTeam: 4,
     });
     expect(plan2028.planningItemsToCreate[0]!.title).toBe('Budget planning 2029');
+  });
+
+  it('keeps generated titles (<=160) and holiday comments (<=400) valid under write schemas', () => {
+    const b = new WorkspaceBuilder();
+    const longBase = 'X'.repeat(154); // "X...X — Jan" = 160 chars; adding " 2028" would be 165 without truncation
+    b.item('demo', `${longBase} — Jan`, '2027-01-27', '2027-01-27', {
+      processArea: 'WEB',
+      recurrenceRule: 'MONTHLY:LAST_WED',
+    });
+    const longHol = 'H'.repeat(120);
+    b.calendar('SE', [
+      ['2028-12-26', '2028-12-26', `${longHol}1`, 'public_holiday'],
+      ['2028-12-26', '2028-12-26', `${longHol}2`, 'public_holiday'],
+      ['2028-12-26', '2028-12-26', `${longHol}3`, 'public_holiday'],
+      ['2028-12-26', '2028-12-26', `${longHol}4`, 'public_holiday'],
+    ]);
+
+    const plan = planYearBootstrap(b.build(), {
+      year: 2028,
+      includePlanningItems: true,
+      includeDeploySlots: true,
+      deploysPerTeam: 4,
+    });
+
+    for (const it of plan.planningItemsToCreate) {
+      expect(it.title.length).toBeLessThanOrEqual(160);
+      expect(() => createPlanningItemSchema.parse(it)).not.toThrow();
+    }
+    const dec26 = plan.deploySlotsToCreate.find((s) => s.deployDate === '2028-12-26')!;
+    expect(dec26.status).toBe('no_deploy');
+    expect(dec26.comment!.length).toBe(400);
+    for (const sl of plan.deploySlotsToCreate) {
+      expect(() => createDeploySlotSchema.parse(sl)).not.toThrow();
+    }
   });
 });

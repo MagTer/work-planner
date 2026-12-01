@@ -153,7 +153,7 @@ export function AnnualWheelSvg(props: {
         <svg
           viewBox="0 0 760 760"
           className="h-auto w-full max-w-[740px] select-none"
-          role="img"
+          role="group"
           aria-label={t('annual.wheelAria', { year: String(year) })}
         >
           {/* Subtle ring backgrounds */}
