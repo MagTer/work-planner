@@ -39,7 +39,7 @@ describe('view state', () => {
     const v = {
       from: '2027-01-04',
       zoom: 'quarter' as const,
-      filter: { teamId: uuid(1), role: 'Infra', manager: 'M', country: 'DE', collisionsOnly: true },
+      filter: { team: 'Guide & Find', role: 'Infra', manager: 'M', country: 'DE', collisionsOnly: true },
     };
     expect(parseViewState(new URLSearchParams(serializeViewState(v)), '2026-12-01')).toEqual(v);
     const repaired = parseViewState(new URLSearchParams('from=2027-01-07&zoom=year&collisions=yes'), '2026-12-01');
@@ -136,8 +136,10 @@ describe('people rows', () => {
   it('filters by team membership, role, manager and country', () => {
     const ordered = orderPeople(people, teams);
     const names = (f: Partial<typeof EMPTY_FILTER>) =>
-      filterPeople(ordered, workspace.calendars, { ...EMPTY_FILTER, ...f }, null).map((p) => p.displayName);
-    expect(names({ teamId: uuid(10) })).toEqual(['Bo', 'Eve', 'Ann']);
+      filterPeople(ordered, teams, workspace.calendars, { ...EMPTY_FILTER, ...f }, null).map((p) => p.displayName);
+    expect(names({ team: 'Zulu' })).toEqual(['Bo', 'Eve', 'Ann']);
+    // A team name no team carries matches nobody, rather than being ignored.
+    expect(names({ team: 'Gone' })).toEqual([]);
     expect(names({ role: 'UX' })).toEqual(['Ann']);
     expect(names({ manager: 'Mia' })).toEqual(['Eve']);
     expect(names({ country: 'DE' })).toEqual(['Eve']);

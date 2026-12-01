@@ -71,14 +71,16 @@ export function implicatedPeople(findings: readonly Finding[], index: CapacityIn
 
 export function filterPeople(
   ordered: readonly Person[],
+  teams: readonly Team[],
   calendars: readonly HolidayCalendar[],
   filter: PeopleFilter,
   implicated: ReadonlySet<string> | null,
 ): Person[] {
   const codeById = new Map(calendars.map((c) => [c.id, c.code]));
+  const teamId = filter.team ? (teams.find((t) => t.name === filter.team)?.id ?? null) : null;
   return ordered.filter(
     (p) =>
-      (!filter.teamId || p.teams.some((m) => m.teamId === filter.teamId)) &&
+      (!filter.team || (teamId !== null && p.teams.some((m) => m.teamId === teamId))) &&
       (!filter.role || p.role === filter.role) &&
       (!filter.manager || p.managerName === filter.manager) &&
       (!filter.country || codeById.get(p.calendarId) === filter.country) &&

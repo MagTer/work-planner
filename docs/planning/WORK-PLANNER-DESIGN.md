@@ -461,9 +461,11 @@ own `CapacityIndex.personDay`, built in the browser from `/api/workspace`, so th
 exactly what capacity counts.
 
 **The view is a URL contract** for the Årshjul drill-down of `work-planner:WORK-PLANNER-U6`:
-`/?from=<ISO date>&zoom=2w|6w|quarter&team=<team id>&role=<role>&manager=<name>&country=<calendar code>&collisions=1`.
+`/?from=<ISO date>&zoom=2w|6w|quarter&team=<team name>&role=<role>&manager=<name>&country=<calendar code>&collisions=1`.
 `from` is moved to its week's Monday; anything unreadable falls back to today's week and no
-filter (`src/client/timeline/view.ts`).
+filter (`src/client/timeline/view.ts`). Every filter is a value, never a record id: a
+visitor's first write forks a sandbox that renumbers every id, and a filter by team id then
+matched nobody (found by the PR #8 review, measured 7 people → 0 in the browser).
 
 Unless marked as decided, each choice below is an inference, open to reversal.
 

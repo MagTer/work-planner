@@ -69,10 +69,10 @@ export function Toolbar(props: {
       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
         <label className="flex items-center gap-1">
           {t('filter.team')}
-          <select className={select} value={f.teamId ?? ''} onChange={(e) => set({ teamId: e.target.value || null })}>
+          <select className={select} value={f.team ?? ''} onChange={(e) => set({ team: e.target.value || null })}>
             <option value="">{t('filter.any')}</option>
             {props.teams.map((tm) => (
-              <option key={tm.id} value={tm.id}>
+              <option key={tm.id} value={tm.name}>
                 {tm.name}
               </option>
             ))}

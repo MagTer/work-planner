@@ -89,7 +89,7 @@ export function App() {
     [index, findings.data],
   );
   const shownPeople = useMemo(
-    () => (snapshot ? filterPeople(ordered, snapshot.calendars, view.filter, implicated) : []),
+    () => (snapshot ? filterPeople(ordered, snapshot.teams, snapshot.calendars, view.filter, implicated) : []),
     [snapshot, ordered, view.filter, implicated],
   );
   const options = useMemo(

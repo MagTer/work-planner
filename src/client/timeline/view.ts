@@ -14,7 +14,11 @@ export const ZOOM_WEEKS: Record<Zoom, number> = { '2w': 2, '6w': 6, quarter: 13 
 export const DAY_WIDTH: Record<Zoom, number> = { '2w': 64, '6w': 28, quarter: 14 };
 
 export interface PeopleFilter {
-  teamId: string | null;
+  /**
+   * Team name, not id: a visitor's first write forks a sandbox that renumbers every id, and a
+   * link may be opened in another workspace. Names are unique per workspace (teams_ws_name_uidx).
+   */
+  team: string | null;
   role: string | null;
   manager: string | null;
   /** Holiday calendar code (`SE`, `DE` …) — the person's country. */
@@ -23,7 +27,7 @@ export interface PeopleFilter {
 }
 
 export const EMPTY_FILTER: PeopleFilter = {
-  teamId: null,
+  team: null,
   role: null,
   manager: null,
   country: null,
@@ -77,7 +81,7 @@ export function parseViewState(search: URLSearchParams, today: string): ViewStat
     from,
     zoom,
     filter: {
-      teamId: text('team'),
+      team: text('team'),
       role: text('role'),
       manager: text('manager'),
       country: text('country'),
@@ -90,7 +94,7 @@ export function serializeViewState(state: ViewState): string {
   const p = new URLSearchParams();
   p.set('from', state.from);
   p.set('zoom', state.zoom);
-  if (state.filter.teamId) p.set('team', state.filter.teamId);
+  if (state.filter.team) p.set('team', state.filter.team);
   if (state.filter.role) p.set('role', state.filter.role);
   if (state.filter.manager) p.set('manager', state.filter.manager);
   if (state.filter.country) p.set('country', state.filter.country);
