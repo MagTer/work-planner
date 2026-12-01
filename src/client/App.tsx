@@ -55,9 +55,12 @@ function useViewState(today: string): [ViewState, (next: ViewState) => void] {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [today]);
+  // pushState, so Back and Forward step through views (PR #8 review: with replaceState the
+  // popstate listener above never had an entry to return to). An unchanged view adds no entry.
   const update = useCallback((next: ViewState) => {
     setView(next);
-    window.history.replaceState(null, '', `${window.location.pathname}?${serializeViewState(next)}`);
+    const search = `?${serializeViewState(next)}`;
+    if (search !== window.location.search) window.history.pushState(null, '', `${window.location.pathname}${search}`);
   }, []);
   return [view, update];
 }
@@ -222,9 +225,6 @@ export function App() {
           </button>
         </div>
       )}
-      {writer.forkedNotice && (
-        <div className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-          <span>{t('app.forked')}</span>
       {writer.refusedNotice && (
         <div role="alert" className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
           <span>{t('app.writeRefused')}</span>
@@ -233,6 +233,9 @@ export function App() {
           </button>
         </div>
       )}
+      {writer.forkedNotice && (
+        <div className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <span>{t('app.forked')}</span>
           <button type="button" className="text-xs underline" onClick={writer.dismissForkedNotice}>
             {t('app.dismiss')}
           </button>
