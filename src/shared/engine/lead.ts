@@ -4,7 +4,7 @@
 // both the ranker and the `deploy_lead_missing_or_absent` rule judge a person through
 // `leadCoverage`, so "who can lead" and "this lead is a problem" can never disagree.
 // The follow-up day and the ranking order are inferences (I6, I8 in §6 of
-// docs/planning/WORK-PLANNER-DESIGN.md), not operator decisions.
+// docs/planning/archive/2026-12-01-work-planner-design.md), not operator decisions.
 
 import type { DeploySlot } from '../types.js';
 import { addDays, eachDay, isWeekend, isoWeekStart } from './dates.js';
