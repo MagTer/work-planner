@@ -2,13 +2,16 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import {
   workspaceSnapshotSchema,
+  XLSX_CONTENT_TYPE,
   type BootstrapYearPlan,
   type BootstrapYearRequest,
   type DailyCapacity,
   type DeploySlot,
   type Evaluation,
+  type ImportReport,
   type LeadCandidate,
   type RotationAssignment,
+  type SessionInfo,
   type WeeklyCapacity,
   type WorkspaceSnapshot,
 } from '../shared/index.js';
@@ -35,13 +38,7 @@ export function describeError(err: unknown): string {
   return t('app.error.unexpected', { detail: err instanceof Error ? err.message : String(err) });
 }
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<{ data: T; forked: boolean }> {
-  const response = await fetch(url, {
-    method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: 'same-origin',
-  });
+async function parseResponse<T>(response: Response): Promise<{ data: T; forked: boolean }> {
   const forked = response.headers.get('x-sandbox-forked') === 'true';
   if (response.status === 204) return { data: undefined as T, forked };
   const text = await response.text();
@@ -61,6 +58,30 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   return { data: parsed as T, forked };
 }
 
+async function request<T>(method: string, url: string, body?: unknown): Promise<{ data: T; forked: boolean }> {
+  const response = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  });
+  return parseResponse<T>(response);
+}
+
+async function requestBinary<T>(
+  url: string,
+  contentType: string,
+  body: ArrayBuffer,
+): Promise<{ data: T; forked: boolean }> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': contentType },
+    body,
+    credentials: 'same-origin',
+  });
+  return parseResponse<T>(response);
+}
+
 export async function fetchWorkspace(): Promise<WorkspaceSnapshot> {
   // Parsed, so a drift between server and client contract fails here, loudly.
   return workspaceSnapshotSchema.parse((await request<unknown>('GET', '/api/workspace')).data);
@@ -78,7 +99,6 @@ export async function fetchCapacity(from: string, to: string): Promise<CapacityR
   const q = new URLSearchParams({ from, to, granularity: 'day' });
   return (await request<CapacityResponse>('GET', `/api/capacity?${q}`)).data;
 }
-
 
 export interface WeeklyCapacityResponse {
   from: string;
@@ -116,11 +136,71 @@ export async function previewRotation(body: {
     .assignments;
 }
 
+export interface ImportReplacesCounts {
+  people: number;
+  teams: number;
+  holidayEntries: number;
+  absences: number;
+  deploySlots: number;
+  planningItems: number;
+}
+
+export interface ImportPreviewResponse {
+  mode: 'preview';
+  report: ImportReport;
+  replaces: ImportReplacesCounts;
+}
+
+export interface ImportCommitResponse {
+  mode: 'commit';
+  report: ImportReport;
+}
+
+export function buildImportUrl(options: {
+  mode: 'preview' | 'commit';
+  anonymize: boolean;
+  targetYear?: number;
+}): string {
+  const q = new URLSearchParams({
+    mode: options.mode,
+    anonymize: options.anonymize ? 'true' : 'false',
+  });
+  if (options.targetYear !== undefined) {
+    q.set('targetYear', String(options.targetYear));
+  }
+  return `/api/import/xlsx?${q}`;
+}
+
+export async function previewXlsxImport(
+  bytes: ArrayBuffer,
+  options: { anonymize: boolean; targetYear?: number },
+): Promise<ImportPreviewResponse> {
+  const url = buildImportUrl({ mode: 'preview', ...options });
+  return (await requestBinary<ImportPreviewResponse>(url, XLSX_CONTENT_TYPE, bytes)).data;
+}
+
+export async function loginAdmin(password: string): Promise<SessionInfo> {
+  return (await request<SessionInfo>('POST', '/api/admin/login', { password })).data;
+}
+
 export interface WriteRequest {
   method: 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   url: string;
   body?: unknown;
+  /** True when the response replaces record ids (sandbox reset, canonical reset, workbook import). */
+  replacesIds?: boolean;
 }
+
+export interface BinaryWriteRequest {
+  url: string;
+  contentType: string;
+  body: ArrayBuffer;
+  replacesIds?: boolean;
+}
+
+type MutationInput =
+  | { kind: 'json'; req: WriteRequest }
+  | { kind: 'binary'; req: BinaryWriteRequest };
 
 /**
  * One write at a time, then every query refetched before the next may start. A visitor's first
@@ -138,11 +218,16 @@ export function useWrite() {
   // isPending as false (PR #8 review).
   const inFlight = useRef(false);
   const mutation = useMutation({
-    mutationFn: async (req: WriteRequest) => {
-      const result = await request<unknown>(req.method, req.url, req.body);
+    mutationFn: async (input: MutationInput) => {
+      const result =
+        input.kind === 'json'
+          ? await request<unknown>(input.req.method, input.req.url, input.req.body)
+          : await requestBinary<unknown>(input.req.url, input.req.contentType, input.req.body);
       if (result.forked) {
         setForkedNotice(true);
-        // The snapshot first, so views keyed by a record id move to the sandbox's ids before
+      }
+      if (result.forked || input.req.replacesIds) {
+        // The snapshot first, so views keyed by a record id move to the new ids before
         // anything refetches; refetching everything at once asked for lead-candidates of the old
         // slot id and got a 404 (measured in the browser, PR #8).
         await queryClient.refetchQueries({ queryKey: ['workspace'] });
@@ -155,17 +240,26 @@ export function useWrite() {
       return result.data;
     },
   });
+
+  const run = (input: MutationInput) => {
+    if (inFlight.current) {
+      setRefusedNotice(true);
+      return Promise.reject(new ApiError(0, 'busy'));
+    }
+    inFlight.current = true;
+    setRefusedNotice(false);
+    return mutation.mutateAsync(input).finally(() => {
+      inFlight.current = false;
+    });
+  };
+
   return {
-    write: (req: WriteRequest) => {
-      if (inFlight.current) {
-        setRefusedNotice(true);
-        return Promise.reject(new ApiError(0, 'busy'));
-      }
-      inFlight.current = true;
-      setRefusedNotice(false);
-      return mutation.mutateAsync(req).finally(() => {
-        inFlight.current = false;
-      });
+    write: (req: WriteRequest) => run({ kind: 'json', req }),
+    writeBinary: (req: BinaryWriteRequest) => run({ kind: 'binary', req }),
+    refreshAll: async () => {
+      await queryClient.refetchQueries({ queryKey: ['workspace'] });
+      queryClient.removeQueries({ queryKey: ['lead-candidates'] });
+      await queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'lead-candidates' });
     },
     busy: mutation.isPending,
     error: mutation.error,
