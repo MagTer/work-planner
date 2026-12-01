@@ -225,6 +225,14 @@ export function App() {
       {writer.forkedNotice && (
         <div className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
           <span>{t('app.forked')}</span>
+      {writer.refusedNotice && (
+        <div role="alert" className="flex justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <span>{t('app.writeRefused')}</span>
+          <button type="button" className="text-xs underline" onClick={writer.dismissRefusedNotice}>
+            {t('app.dismiss')}
+          </button>
+        </div>
+      )}
           <button type="button" className="text-xs underline" onClick={writer.dismissForkedNotice}>
             {t('app.dismiss')}
           </button>

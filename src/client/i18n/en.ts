@@ -21,6 +21,7 @@ export const en = {
   'app.what.findings': 'warnings',
   'app.what.candidates': 'lead candidates',
   'app.saving': 'Saving…',
+  'app.writeRefused': 'That change was not saved: the previous one was still saving. Please do it again.',
   'app.saveFailed': 'Save failed: {error}',
   'app.dismiss': 'Dismiss',
   'app.forked': 'Your change went into a private sandbox; the shared demo is unchanged.',

@@ -110,6 +110,9 @@ export interface WriteRequest {
 export function useWrite() {
   const queryClient = useQueryClient();
   const [forkedNotice, setForkedNotice] = useState(false);
+  // A write refused because another is in flight is said out loud, never dropped silently
+  // (PR #8 review): the user repeats it once the save is done.
+  const [refusedNotice, setRefusedNotice] = useState(false);
   // A ref, not mutation.isPending: two writes fired in the same tick both read the last render's
   // isPending as false (PR #8 review).
   const inFlight = useRef(false);
@@ -133,8 +136,12 @@ export function useWrite() {
   });
   return {
     write: (req: WriteRequest) => {
-      if (inFlight.current) return Promise.reject(new ApiError(0, 'busy'));
+      if (inFlight.current) {
+        setRefusedNotice(true);
+        return Promise.reject(new ApiError(0, 'busy'));
+      }
       inFlight.current = true;
+      setRefusedNotice(false);
       return mutation.mutateAsync(req).finally(() => {
         inFlight.current = false;
       });
@@ -144,6 +151,8 @@ export function useWrite() {
     clearError: mutation.reset,
     forkedNotice,
     dismissForkedNotice: () => setForkedNotice(false),
+    refusedNotice,
+    dismissRefusedNotice: () => setRefusedNotice(false),
   };
 }
 
