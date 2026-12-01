@@ -6,15 +6,59 @@ multi-country holiday calendars, and `.xlsx` import/export).
 
 ## Start here
 
-- **Active plan & architecture:** `docs/planning/WORK-PLANNER-DESIGN.md` (`work-planner:WORK-PLANNER-D1`..`work-planner:WORK-PLANNER-D6`, `work-planner:WORK-PLANNER-U1`..`work-planner:WORK-PLANNER-U8`).
-- **Worktrees (`agent-config:ADR-014`):** `~/dev/work-planner` follows `origin/main` and takes no commits. Every change happens in `~/worktrees/work-planner-<name>`.
-- **Pull-request gate:** `main` is protected by `pr-gate` (`"review_path": "pr"`). Open a pull request for every change; both `test` and `review` checks must pass before merge.
-- **No real PII in git (`work-planner:WORK-PLANNER-D2`):** This repository is public. Never commit real employee or manager names, emails, or real `.xlsx` uploads as test fixtures; generate synthetic fixtures only.
-  - The importer's fixture is generated in code (`src/server/xlsx/__fixtures__/teamPlanning.ts`), and the real workbook never enters the tree. A check against the real file runs from outside the repository and prints counts only. The method: copy the upload into a fresh directory under `/tmp`, import it through the built server with the anonymizer on, scan the preview, the sandbox workspace and the *unzipped* export for every name part from the workbook, and delete the copy afterwards. Split names on spaces *and* hyphens, and match in any case with a glued possessive allowed (`Bos`, `Exempel:s`, `Lars'`): a whole-word scan cannot see the leak the anonymizer once had there. The results of 2026-11-30 are in §7 of the plan. The anonymizer never hands out a synthetic name that shares a part with a name in the upload, so a real name part found in anonymized output is a real leak — except in team names, kept as written by the operator's decision (J10 in §7 of the plan), and all-caps matches of three letters or fewer, which the anonymizer reads as acronyms ("BO" next to the name "Bo"). Scan the unzipped export, not the ZIP bytes.
-- **Judgements in code:** Capacity, availability, rotation and collision warnings are computed deterministically in shared TypeScript (`src/shared/engine`) with unit tests, never guessed. Rule and import interpretations are listed in §6 (engine) and §7 (import/export) of the plan, each marked as decided by the operator or still an inference.
-- **User-facing strings (client):** every string goes through `t()` from `src/client/i18n/` and a key in `en.ts`; finding codes become words only in `src/client/i18n/findings.ts`. The client never compares capacity against a floor itself — colour for "too low" comes only from a finding (§8 of the plan, K5).
-- **Verification:** `npm ci --ignore-scripts`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:e2e`, and `docker build -t work-planner:ci .` (what `.github/workflows/ci.yml` runs).
-  - **Trap:** without `TEST_DATABASE_URL` the Postgres integration suite is *skipped* and `npm test` still passes. Run it locally against a throwaway database whose name ends in `_test`, with `REQUIRE_DB_TESTS=1` so a missing URL fails instead of skipping:
-    `docker run -d --rm --name wp-test-pg -e POSTGRES_USER=work_planner -e POSTGRES_PASSWORD=work_planner -e POSTGRES_DB=work_planner_test -p 127.0.0.1:55432:5432 postgres:16.14-alpine`, then
+- **Live PoC:** `https://workplanner.ternstrom.net` (`v0.1.0` on `home-server`'s `lab` cluster,
+  `talos-lab-01`, lab-only PoC per `work-planner:ADR-001`).
+- **Decisions & archived plan:** Binding rules live in `docs/decisions/` (`work-planner:ADR-001`,
+  `work-planner:ADR-002`, `work-planner:ADR-003`, `work-planner:ADR-004`). The initial design,
+  measurements and open inferences are archived in
+  `docs/planning/archive/2026-12-01-work-planner-design.md` (closed 2026-12-01).
+- **Worktrees (`agent-config:ADR-014`):** `~/dev/work-planner` follows `origin/main` and takes no
+  commits. Every change happens in `~/worktrees/work-planner-<name>`.
+- **Pull-request gate:** `main` is protected by `pr-gate` (`"review_path": "pr"`). Open a pull
+  request for every change; both `test` and `review` checks must pass before merge.
+- **No real PII in git (`work-planner:ADR-002`):** This repository is public. Never commit real
+  employee or manager names, emails, or real `.xlsx` uploads as test fixtures; generate synthetic
+  fixtures only.
+  - The importer's fixture is generated in code (`src/server/xlsx/__fixtures__/teamPlanning.ts`),
+    and the real workbook never enters the tree. A check against the real file runs from outside
+    the repository and prints counts only. The method: copy the upload into a fresh directory
+    under `/tmp`, import it through the built server with the anonymizer on, scan the preview,
+    the sandbox workspace and the *unzipped* export for every name part from the workbook, and
+    delete the copy afterwards. Split names on spaces *and* hyphens, and match in any case with a
+    glued possessive allowed (`Bos`, `Exempel:s`, `Lars'`): a whole-word scan cannot see the leak
+    the anonymizer once had there. The anonymizer never hands out a synthetic name that shares a
+    part with a name in the upload, so a real name part found in anonymized output is a real leak
+    — except in team names (kept untouched per `work-planner:ADR-002`) and all-caps matches of
+    three letters or fewer, which the anonymizer reads as acronyms ("BO" next to the name "Bo").
+    Scan the unzipped export, not the ZIP bytes.
+- **Judgements in code (`work-planner:ADR-003`, `work-planner:ADR-004`):** Capacity, availability,
+  rotation and collision warnings are computed deterministically in shared TypeScript
+  (`src/shared/engine`) with unit tests, never guessed. Weekly deploy rotation and Deploy Lead
+  coverage include `no_deploy` and `freeze` weeks (`work-planner:ADR-004`). Open non-binding
+  inferences from the initial build are documented in §6–§9 of the archived plan.
+- **Client invariants:**
+  - Every user-facing string goes through `t()` from `src/client/i18n/` and a key in `en.ts`;
+    finding codes become words only in `src/client/i18n/findings.ts` and import warning codes in
+    `src/client/i18n/importWarnings.ts`. Format calendar years as strings (`String(year)`) so
+    `Intl.NumberFormat` never inserts a thousands separator.
+  - The client never compares capacity against a floor itself — colour for "too low" comes only
+    from a finding (`work-planner:ADR-003`).
+  - URL filters and drawer selections key on stable values (`team` name, calendar `code`), never
+    database row ids: a visitor's first write forks a sandbox that renumbers every row id
+    (`work-planner:ADR-002`).
+  - Mutations serialize through `useWrite()` on the client (refetching `workspace` before
+    invalidating dependent queries after a sandbox-forking write), and multi-row server writes
+    lock `workspaces` (`FOR NO KEY UPDATE`) before `deploy_slots` (`ORDER BY id FOR UPDATE`) so
+    concurrent requests never deadlock.
+- **Verification:** `npm ci --ignore-scripts`, `npm run typecheck`, `npm test`, `npm run build`,
+  `npm run test:e2e`, and `docker build -t work-planner:ci .` (what `.github/workflows/ci.yml`
+  runs).
+  - **Trap:** without `TEST_DATABASE_URL` the Postgres integration suite is *skipped* and
+    `npm test` still passes. Run it locally against a throwaway database whose name ends in
+    `_test`, with `REQUIRE_DB_TESTS=1` so a missing URL fails instead of skipping:
+    `docker run -d --rm --name wp-test-pg -e POSTGRES_USER=work_planner -e POSTGRES_PASSWORD=work_planner -e POSTGRES_DB=work_planner_test -p 127.0.0.1:55432:5432 postgres:16.14-alpine`,
+    then
     `TEST_DATABASE_URL=postgres://work_planner:work_planner@127.0.0.1:55432/work_planner_test REQUIRE_DB_TESTS=1 npm test`.
-- **Cluster deployment (`home-server`):** Kubernetes manifests, Talos storage, SOPS secrets and the `workplanner.ternstrom.net` route live in `MagTer/home-server` (`work-planner:WORK-PLANNER-U8`, commits there carry `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`).
+- **Cluster deployment (`home-server`):** Kubernetes manifests, Talos storage, SOPS secrets and
+  the `workplanner.ternstrom.net` route live in `MagTer/home-server` (lab-only PoC per
+  `work-planner:ADR-001`; `clusters/prod/` and `terraform/prod/` stay untouched).

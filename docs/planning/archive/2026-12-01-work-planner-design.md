@@ -1,6 +1,6 @@
 ---
 key: WORK-PLANNER
-status: in-progress
+status: closed
 signed: 2026-11-30
 purpose: Replace the Team Planning.xlsx annual wheel and operational schedule with a full TypeScript and Postgres web application deployed as a public PoC at workplanner.ternstrom.net on the lab cluster.
 touches: [work-planner, home-server]
@@ -26,12 +26,13 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2, U3, U4, U5, U6, U7]
+units_done: [U1, U2, U3, U4, U5, U6, U7, U8]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
 
-**Status:** **SIGNED 2026-11-30 by the operator; all decisions (`D1`–`D6`) taken; the build (`U1`–`U8`) is authorised.**
+**Status:** **CLOSED 2026-12-01** — all units (`U1`–`U8`) built, merged, deployed and verified live on `lab` at `https://workplanner.ternstrom.net`. Decided rules moved to `docs/decisions/` (`work-planner:ADR-001`..`work-planner:ADR-004`); durable working rules moved to `AGENTS.md`.
+- Originally **SIGNED 2026-11-30** by the operator; all decisions (`D1`–`D6`) taken; the build (`U1`–`U8`) authorised.
 - 2026-11-30 (round 1): D1, D3, D4 and the repository-data half of D2 answered by the operator
   (*"1, C - demo, men inte mvp / 2, A / 3, Allt / 4, typescript och Postgres /
   workplanner.ternstrom.net"*).
@@ -556,3 +557,64 @@ Design choices recorded here (open to reversal unless noted):
 - **GHCR release (`D5`, `home-server:ADR-041`):** `.github/workflows/release.yml` builds `linux/amd64` with `provenance: false` on `v*` tags and pushes `ghcr.io/magter/work-planner:v<version>` and `:sha-<short>`.
 
 **Verified 2026-12-01:** `npm run typecheck`, `REQUIRE_DB_TESTS=1 npm test` (14 test files / 171 tests against Postgres 16.14, including `describeImportWarning` for every `ImportWarningCode`, dynamic `/api/meta` version, and security headers), `npm run build`, Playwright E2E suite (`e2e/work-planner.spec.ts`: 3/3 passed — Årshjul → December 2026 collision drill-down → drag-painted absence edit → sandbox banner & reset; `.xlsx` dry-run preview with forced visitor anonymization, commit, zero-leak verification & `.xlsx`/`.json` export; admin wrong-password rejection, unlock, unanonymized preview toggle & re-lock), and hardened Docker run (`--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--user 1001:1001`) answering `200` on `/health`, `/api/meta` (`0.1.0`), `/`, and `/api/export.xlsx` with JSON stdout logs.
+
+---
+
+## 11. `U8` lab cluster deployment & live verification (2026-12-01)
+
+Deployed as a lab-only PoC on `talos-lab-01` (`D1`, `D6`) through three commits on
+`MagTer/home-server` `main` (each carrying `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`):
+
+- `3edd9e9`: `clusters/base/work-planner/` (`postgres.yaml`, `app.yaml` pinning
+  `ghcr.io/magter/work-planner:v0.1.0@sha256:8198498a688346450750efe616f9ad07e0f1d76eaa5964d97159974ecf5d3d66`,
+  `networkpolicy.yaml`, `httproute.yaml`, `kustomization.yaml`), `clusters/lab/` namespace,
+  gateway patch, local PV (`2Gi`), Flux decrypting Kustomization and operator-encrypted
+  `secrets/work-planner.enc.yaml` (3 lab recipients), `terraform/lab/` (`work-planner-pg = 2GiB`,
+  `public_allowed = true`, `workplanner.ternstrom.net` with `auth: "public"`), `AGENTS.md`, and
+  `docs/architecture.md`. `clusters/prod/` and `terraform/prod/` untouched.
+- `5073243`: added `work-planner-secrets` to `clusters/lab/apps.yaml` `spec.dependsOn` so Flux
+  decrypts the secret before reconciling workloads.
+- `6c50957`: refreshed `dns/ternstrom.net.zone` with the proxied CNAME for
+  `workplanner.ternstrom.net` targeting the `lab` Cloudflare tunnel.
+
+**Deviation from §3 (`D6`) / §2 (`R9`) — `CERT_HOSTS`:** `CERT_HOSTS` in `home-server`'s
+`scripts/ops-status.sh` was retired 2026-10-02 with Dokploy (Cloudflare manages edge TLS and
+`scripts/k8s-probe.sh lab gate` reads `routes.auto.tfvars.json` automatically), so no
+`CERT_HOSTS` edit was required.
+
+**Verified live 2026-12-01 on `ops` and `talos-lab-01`:**
+
+- **RAM headroom (`home-server:ADR-031`):** `2.69 GiB` / `6 GiB` working set on `talos-lab-01`
+  via `TELEMETRY_CLUSTER=lab telemetry-query` before provisioning.
+- **Terraform & storage (`home-server:ADR-030`):** `terraform apply` in `terraform/lab` from `ops`
+  (`1 added, 2 changed, 0 destroyed`); Talos `u-work-planner-pg` (`2.1 GB`, `xfs`) mounted at
+  `/var/mnt/work-planner-pg`.
+- **Cluster state & guards:** `work-planner` (`1/1 Running`, `RESTARTS: 0`, migration
+  `0000_initial.sql`) and `work-planner-postgres-0` (`1/1 Running`); all Flux Kustomizations
+  `Ready=True`; `scripts/cluster-admission-check.sh lab` 39 passed / 0 failed;
+  `scripts/k8s-probe.sh lab` `gate` ok (21 declared routes), `path` ok (`200`), `flux` ok (10 Ready);
+  `scripts/cloudflare-export.sh check ternstrom.net` 0 drift.
+- **Public HTTP & security headers:** `https://workplanner.ternstrom.net` answered `HTTP/2 200`
+  with `strict-transport-security: max-age=31536000` (no `includeSubDomains`), strict CSP,
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+  `Permissions-Policy`; `/health` answered `200 {"status":"ok","db":"ok"}`; `/api/meta` answered
+  `{"name":"work-planner","version":"0.1.0"}`.
+- **Sandbox isolation & `.xlsx` anonymization:** `POST /api/absences` forked a `wp_sandbox`
+  cookie (`HttpOnly; Secure; SameSite=Lax`) isolated from canonical (31 vs 30 absences), then
+  cleaned via `POST /api/sandbox/reset`. Visitor `POST /api/import/xlsx?dryRun=true&anonymize=false`
+  was refused `403 anonymizer_required`; `POST /api/import/xlsx?mode=commit` forked a sandbox,
+  anonymized person names (0 leaked marker names), left canonical untouched, and cleaned via
+  `POST /api/sandbox/reset`.
+- **Postgres restart recovery:** `kubectl delete pod work-planner-postgres-0` moved `/health` to
+  `503 {"status":"degraded","db":"error"}` while `work-planner` stayed `RESTARTS: 0`; 14 s later
+  Postgres returned `1/1 Running`, `/health` returned `200`, and canonical data (54 people, 30
+  absences, 78 deploy slots) remained intact.
+
+**Left open / non-blocking at close:**
+
+- Engine inferences `I1`–`I9` (§6), import inferences `J1`–`J7` & `J9` (§7), anonymizer acronym
+  exemption (all-caps ≤ 3 letters, §7), timeline inferences `K1`–`K7` (§8), and annual-wheel
+  inferences `L1`–`L6` (§9) remain open to reversal if future feedback asks to change them.
+- Screen-reader traversal of the SVG wheel, touch painting on narrow/touch devices, and printing
+  the SVG wheel were not verified.
+- Dev-only Dependabot alert on `esbuild` (Vite dev server) was not triaged during the initial build.
