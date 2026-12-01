@@ -61,10 +61,16 @@ export const en = {
   'paint.hint': 'Drag across a person’s days to paint; Erase removes absences in the range.',
 
   'band.operations': 'Operations',
-  'band.collisions': 'Collision warnings',
-  'band.availability': 'Active deploy team & role availability',
-  'band.hr': 'HR',
-  'band.people': 'People / absences',
+  'band.capacity': 'Capacity & Deploy Lead',
+  'band.hrReminders': 'HR & Reminders',
+  'band.teamAbsences': 'Team & Absences',
+  'band.expand': 'Expand {band}',
+  'band.collapse': 'Collapse {band}',
+
+  'roles.showMore': '+ Show {count} other roles',
+  'roles.hideMore': 'Hide other roles',
+  'team.crossTeam': 'Cross-team',
+  'team.groupHeader': '{name} · {count}',
 
   'row.holidays': 'Public holidays ({code})',
   'row.holidaysMissing': 'Holidays: calendar {code} not found',
@@ -87,6 +93,7 @@ export const en = {
   'header.week': 'W{week}',
   'header.holidays': 'Holidays, every country',
   'header.holidaysOn': 'Holidays: {list}',
+  'header.dayWarnings': '{date}: {count} warnings',
 
   'cell.capacity': '{confirmed} of {total} available ({worstCase} if every preliminary absence happens)',
   'cell.noLeadTeam': 'No lead team this week',
@@ -101,7 +108,6 @@ export const en = {
   'cell.streamItem': '{stream}: {text}',
   'cell.reminderMark': 'R',
   'cell.deadlineMark': 'D',
-  'cell.findings': '{count} warnings',
   'cell.reminder': 'Reminder: {title}',
   'cell.deadline': 'Deadline: {title}',
   'cell.personDay': '{name}, {date}: {reasons}',
