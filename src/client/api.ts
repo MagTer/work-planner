@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   workspaceSnapshotSchema,
   type DailyCapacity,
@@ -97,18 +97,34 @@ export interface WriteRequest {
 export function useWrite() {
   const queryClient = useQueryClient();
   const [forkedNotice, setForkedNotice] = useState(false);
+  // A ref, not mutation.isPending: two writes fired in the same tick both read the last render's
+  // isPending as false (PR #8 review).
+  const inFlight = useRef(false);
   const mutation = useMutation({
     mutationFn: async (req: WriteRequest) => {
       const result = await request<unknown>(req.method, req.url, req.body);
-      if (result.forked) setForkedNotice(true);
+      if (result.forked) {
+        setForkedNotice(true);
+        // The snapshot first, so views keyed by a record id move to the sandbox's ids before
+        // anything refetches; refetching everything at once asked for lead-candidates of the old
+        // slot id and got a 404 (measured in the browser, PR #8).
+        await queryClient.refetchQueries({ queryKey: ['workspace'] });
+        // Dropped, not refetched: until the panel re-renders, its query still names the old id.
+        queryClient.removeQueries({ queryKey: ['lead-candidates'] });
+        await queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'lead-candidates' });
+        return result.data;
+      }
       await queryClient.invalidateQueries();
       return result.data;
     },
   });
   return {
     write: (req: WriteRequest) => {
-      if (mutation.isPending) return Promise.reject(new ApiError(0, 'busy'));
-      return mutation.mutateAsync(req);
+      if (inFlight.current) return Promise.reject(new ApiError(0, 'busy'));
+      inFlight.current = true;
+      return mutation.mutateAsync(req).finally(() => {
+        inFlight.current = false;
+      });
     },
     busy: mutation.isPending,
     error: mutation.error,
