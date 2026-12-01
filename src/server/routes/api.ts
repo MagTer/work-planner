@@ -1740,25 +1740,50 @@ export function registerApiRoutes(
     }
   });
 
+  const MAX_BOOTSTRAP_PLANNING_ITEMS = 500;
+  const MAX_BOOTSTRAP_DEPLOY_SLOTS = 60;
+  const BOOTSTRAP_INSERT_CHUNK = 100;
+
   app.post('/api/planning-items/bootstrap/apply', async (request, reply) => {
     try {
       const body = bootstrapYearRequestSchema.parse(request.body);
       return await withWriteContext(request, reply, async (ctx) => {
         const result = await db.transaction(async (tx) => {
-          // Lock the workspace row so concurrent bootstrap requests serialize cleanly
-          // and the second call sees the rows inserted by the first rather than duplicating them.
+          // Lock the workspace row FOR NO KEY UPDATE so concurrent bootstrap requests serialize
+          // cleanly without conflicting with child-table FOR KEY SHARE FK locks, then lock the
+          // workspace's deploy_slots rows FOR UPDATE (matching rotation/apply) so in-flight
+          // rotation or slot edits finish before bootstrap plans deploy slots.
           await tx
             .select({ id: workspaces.id })
             .from(workspaces)
             .where(eq(workspaces.id, ctx.workspace.id))
+            .for('no key update');
+          await tx
+            .select({ id: deploySlots.id })
+            .from(deploySlots)
+            .where(eq(deploySlots.workspaceId, ctx.workspace.id))
             .for('update');
 
           const index = await loadEngineIndex(ctx.workspace, tx);
           const plan = planYearBootstrap(index.workspace, body);
 
-          if (plan.planningItemsToCreate.length > 0) {
+          if (plan.planningItemsToCreate.length > MAX_BOOTSTRAP_PLANNING_ITEMS) {
+            throw new ApiHttpError(
+              400,
+              `Bootstrap would create ${plan.planningItemsToCreate.length} planning items, exceeding the limit of ${MAX_BOOTSTRAP_PLANNING_ITEMS} per request`,
+            );
+          }
+          if (plan.deploySlotsToCreate.length > MAX_BOOTSTRAP_DEPLOY_SLOTS) {
+            throw new ApiHttpError(
+              400,
+              `Bootstrap would create ${plan.deploySlotsToCreate.length} deploy slots, exceeding the limit of ${MAX_BOOTSTRAP_DEPLOY_SLOTS} per request`,
+            );
+          }
+
+          for (let i = 0; i < plan.planningItemsToCreate.length; i += BOOTSTRAP_INSERT_CHUNK) {
+            const chunk = plan.planningItemsToCreate.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
             await tx.insert(planningItems).values(
-              plan.planningItemsToCreate.map((it) => ({
+              chunk.map((it) => ({
                 workspaceId: ctx.workspace.id,
                 stream: it.stream,
                 processArea: it.processArea ?? null,
@@ -1775,9 +1800,10 @@ export function registerApiRoutes(
             );
           }
 
-          if (plan.deploySlotsToCreate.length > 0) {
+          for (let i = 0; i < plan.deploySlotsToCreate.length; i += BOOTSTRAP_INSERT_CHUNK) {
+            const chunk = plan.deploySlotsToCreate.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
             await tx.insert(deploySlots).values(
-              plan.deploySlotsToCreate.map((sl) => ({
+              chunk.map((sl) => ({
                 workspaceId: ctx.workspace.id,
                 deployDate: sl.deployDate,
                 status: sl.status ?? 'deploy',

@@ -1494,6 +1494,94 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     expect(Math.min(b1.createdPlanningItems, b2.createdPlanningItems)).toBe(0);
     expect(Math.max(b1.createdPlanningItems, b2.createdPlanningItems)).toBeGreaterThan(20);
 
+    // bootstrap/apply locks deploy_slots FOR UPDATE so an in-flight slot update finishes first
+    // and bootstrap sees the updated lead team rather than stale data.
+    const sandbox2029 = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const last2029 = [...sandbox2029.deploySlots]
+      .filter((s) => s.deployDate.startsWith('2029-'))
+      .sort((a, b) => a.deployDate.localeCompare(b.deployDate))
+      .pop()!;
+    const rotatingTeams = sandbox2029.teams
+      .filter((t) => t.participatesInDeployRotation)
+      .sort((a, b) => (a.rotationOrder ?? 999) - (b.rotationOrder ?? 999));
+    const switchedTeam = rotatingTeams.find((t) => t.id !== last2029.leadTeamId)!;
+
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+    let lockHeld!: () => void;
+    const lockReady = new Promise<void>((r) => {
+      lockHeld = r;
+    });
+    const concurrentSlotEdit = dbHandle.sql.begin(async (tx) => {
+      await tx`UPDATE deploy_slots SET lead_team_id = ${switchedTeam.id} WHERE id = ${last2029.id}`;
+      lockHeld();
+      await gate;
+    });
+    await lockReady;
+
+    let bootstrapDone = false;
+    const boot2030Promise = app
+      .inject({
+        method: 'POST',
+        url: '/api/planning-items/bootstrap/apply',
+        headers: { cookie },
+        payload: { year: 2030, includePlanningItems: false, includeDeploySlots: true, deploysPerTeam: 4 },
+      })
+      .then((res) => {
+        bootstrapDone = true;
+        return res;
+      });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(bootstrapDone).toBe(false);
+    releaseLock();
+    await concurrentSlotEdit;
+    const boot2030Res = await boot2030Promise;
+    expect(boot2030Res.statusCode).toBe(200);
+    const sandbox2030 = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const first2030 = sandbox2030.deploySlots
+      .filter((s) => s.deployDate.startsWith('2030-'))
+      .sort((a, b) => a.deployDate.localeCompare(b.deployDate))[0]!;
+    // Because last2029 was updated to switchedTeam (run of 1), first2030 must continue with switchedTeam.
+    expect(first2030.leadTeamId).toBe(switchedTeam.id);
+
+    // Row cap: >500 generated planning items in one apply is rejected with HTTP 400 and inserts nothing.
+    for (let i = 0; i < 10; i++) {
+      const addRes = await app.inject({
+        method: 'POST',
+        url: '/api/planning-items',
+        headers: { cookie },
+        payload: {
+          stream: 'ceremony',
+          processArea: 'WEB',
+          title: `Weekly Flood Series #${i}`,
+          startDate: '2026-01-05',
+          endDate: '2026-01-05',
+          recurrenceRule: 'WEEKLY:MON',
+        },
+      });
+      expect(addRes.statusCode).toBe(201);
+    }
+    const beforeCapped = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const cappedRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/apply',
+      headers: { cookie },
+      payload: { year: 2031, includePlanningItems: true, includeDeploySlots: false, deploysPerTeam: 4 },
+    });
+    expect(cappedRes.statusCode).toBe(400);
+    const afterCapped = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    expect(afterCapped.planningItems).toHaveLength(beforeCapped.planningItems.length);
+
     // Canonical workspace was never mutated.
     const canonicalAfter = (
       await app.inject({ method: 'GET', url: '/api/workspace' })

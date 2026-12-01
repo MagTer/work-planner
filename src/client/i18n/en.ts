@@ -228,7 +228,7 @@ export const en = {
   'annual.monthLabel': '{month} {year}',
   'annual.ring.hr': 'HR cycles',
   'annual.ring.releases': 'Releases & impacting events',
-  'annual.ring.freezes': 'Freeze windows & holidays',
+  'annual.ring.freezes': 'Freeze windows',
   'annual.ring.ceremonies': 'Demos & ceremonies',
 
   'annual.swimlane.capacity': 'Capacity heat & warnings',
