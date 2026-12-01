@@ -119,6 +119,30 @@ export interface OperationsDay {
   isOperationalWorkday: boolean;
 }
 
+/**
+ * The absence reason that decides a person-day, by the same weights `personDay` applies: the
+ * largest confirmed share, then the largest preliminary share, then the earlier record in
+ * `reasons`. For display — an absence grid that drew the first overlapping record would show a
+ * status the capacity numbers do not count (PR #8 review).
+ */
+export function dominantAbsence(
+  reasons: readonly UnavailabilityReason[],
+): Extract<UnavailabilityReason, { kind: 'absence' }> | undefined {
+  let best: Extract<UnavailabilityReason, { kind: 'absence' }> | undefined;
+  for (const r of reasons) {
+    if (r.kind !== 'absence') continue;
+    if (
+      !best ||
+      CONFIRMED_WEIGHT[r.status] > CONFIRMED_WEIGHT[best.status] ||
+      (CONFIRMED_WEIGHT[r.status] === CONFIRMED_WEIGHT[best.status] &&
+        PRELIMINARY_WEIGHT[r.status] > PRELIMINARY_WEIGHT[best.status])
+    ) {
+      best = r;
+    }
+  }
+  return best;
+}
+
 /** Rounds away float noise from summed weights (0.1 + 0.2) without hiding real fractions. */
 export function roundCapacity(n: number): number {
   return Math.round(n * 1000) / 1000;

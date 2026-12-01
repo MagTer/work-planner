@@ -1,6 +1,7 @@
 import { useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   addDays,
+  dominantAbsence,
   isoWeekLabel,
   isoWeekStart,
   isWeekend,
@@ -659,7 +660,7 @@ export function Timeline(props: TimelineProps) {
           >
             {days.map((d, i) => {
               const pd = index.personDay(p.id, d);
-              const absence = pd.reasons.find((r) => r.kind === 'absence');
+              const absence = dominantAbsence(pd.reasons);
               const holiday = pd.reasons.find((r) => r.kind === 'holiday');
               const reasonText = pd.reasons.length
                 ? formatList(
@@ -678,7 +679,7 @@ export function Timeline(props: TimelineProps) {
                   className={`relative border-r border-slate-100 ${isWeekend(d) ? 'bg-slate-100' : ''}`}
                   style={{ gridColumn: i + 1 }}
                 >
-                  {absence && absence.kind === 'absence' && (
+                  {absence && (
                     <div
                       className={`absolute inset-x-0 inset-y-1 ${ABSENCE_CLASS[absence.status]}`}
                       style={ABSENCE_STYLE[absence.status]}
