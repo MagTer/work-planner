@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   holidayKindSchema,
   type HolidayCalendar,
@@ -44,7 +44,15 @@ export function HolidayPanel(props: {
   const [newCalName, setNewCalName] = useState('');
   const [calError, setCalError] = useState<string | null>(null);
 
-  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  // Tracked by id plus original values so an in-progress edit survives a visitor sandbox fork
+  // triggered by another write (e.g. deleting a different entry or adding a calendar).
+  const [editingTarget, setEditingTarget] = useState<{
+    id: string;
+    name: string;
+    kind: HolidayKind;
+    startDate: string;
+    endDate: string;
+  } | null>(null);
   const [entryName, setEntryName] = useState('');
   const [entryKind, setEntryKind] = useState<HolidayKind>('public_holiday');
   const [entryStart, setEntryStart] = useState(`${props.year}-01-01`);
@@ -65,8 +73,23 @@ export function HolidayPanel(props: {
     return [...list].sort((a, b) => a.startDate.localeCompare(b.startDate) || a.name.localeCompare(b.name));
   }, [activeCalendar, yearOnly, yStart, yEnd]);
 
+  const editingEntry = useMemo(() => {
+    if (!editingTarget || !activeCalendar) return null;
+    return (
+      activeCalendar.entries.find((e) => e.id === editingTarget.id) ??
+      activeCalendar.entries.find(
+        (e) =>
+          e.name === editingTarget.name &&
+          e.kind === editingTarget.kind &&
+          e.startDate === editingTarget.startDate &&
+          e.endDate === editingTarget.endDate,
+      ) ??
+      null
+    );
+  }, [editingTarget, activeCalendar]);
+
   const resetEntryForm = () => {
-    setEditingEntryId(null);
+    setEditingTarget(null);
     setEntryName('');
     setEntryKind('public_holiday');
     setEntryStart(`${props.year}-01-01`);
@@ -74,8 +97,21 @@ export function HolidayPanel(props: {
     setEntryError(null);
   };
 
+  useEffect(() => {
+    if (editingTarget && !editingEntry) {
+      resetEntryForm();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingTarget, editingEntry]);
+
   const startEdit = (entry: HolidayEntry) => {
-    setEditingEntryId(entry.id);
+    setEditingTarget({
+      id: entry.id,
+      name: entry.name,
+      kind: entry.kind,
+      startDate: entry.startDate,
+      endDate: entry.endDate,
+    });
     setEntryName(entry.name);
     setEntryKind(entry.kind);
     setEntryStart(entry.startDate);
@@ -130,10 +166,10 @@ export function HolidayPanel(props: {
       endDate: entryEnd,
     };
     try {
-      if (editingEntryId) {
+      if (editingEntry) {
         await props.writer.write({
           method: 'PATCH',
-          url: `/api/holiday-entries/${editingEntryId}`,
+          url: `/api/holiday-entries/${editingEntry.id}`,
           body,
         });
       } else {
@@ -152,7 +188,7 @@ export function HolidayPanel(props: {
   const handleDeleteEntry = async (entryId: string) => {
     try {
       await props.writer.write({ method: 'DELETE', url: `/api/holiday-entries/${entryId}` });
-      if (editingEntryId === entryId) resetEntryForm();
+      if (editingEntry?.id === entryId) resetEntryForm();
     } catch {
       // writer.error surfaces the banner.
     }
@@ -318,7 +354,7 @@ export function HolidayPanel(props: {
             onSubmit={(e) => void handleSaveEntry(e)}
           >
             <h4 className="text-xs font-semibold text-slate-700">
-              {editingEntryId ? t('holidayPanel.editEntry') : t('holidayPanel.addEntry')}
+              {editingEntry ? t('holidayPanel.editEntry') : t('holidayPanel.addEntry')}
             </h4>
             {entryError && (
               <p role="alert" className="text-xs text-red-700">
@@ -382,9 +418,9 @@ export function HolidayPanel(props: {
                 disabled={props.writer.busy}
                 className="rounded bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
               >
-                {editingEntryId ? t('holidayPanel.saveEntry') : t('holidayPanel.createEntry')}
+                {editingEntry ? t('holidayPanel.saveEntry') : t('holidayPanel.createEntry')}
               </button>
-              {editingEntryId && (
+              {editingEntry && (
                 <button
                   type="button"
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"

@@ -255,6 +255,11 @@ export function App() {
     [annualFindings.data],
   );
 
+  // Close any open drawer when switching between annual and timeline views (including browser Back/Forward).
+  useEffect(() => {
+    setPanel(null);
+  }, [route.tab]);
+
   // Keyboard navigation (R1.1 & R1.2). Ignored while typing in a form field.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
