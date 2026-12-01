@@ -1310,4 +1310,107 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     // Several imports and a 6,000-item commit: ~2 s locally, over vitest's 5 s default on the CI
     // runner (measured 2026-11-30, timed out at 5,010 ms).
   }, 60_000);
+  it('paints and erases absence ranges in one transaction, forking a visitor sandbox first (work-planner:WORK-PLANNER-U5)', async () => {
+    const canonical = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const target = canonical.people.find(
+      (p) => p.active && !canonical.absences.some((a) => a.personId === p.id && a.endDate >= '2027-02-01' && a.startDate <= '2027-02-28'),
+    )!;
+    expect(target).toBeDefined();
+
+    type PaintResult = {
+      personId: string;
+      changes: { deleted: number; updated: number; created: number };
+      absences: Array<{ id: string; startDate: string; endDate: string; status: string; note: string | null }>;
+    };
+    const inFeb = (r: PaintResult) =>
+      r.absences
+        .filter((a) => a.endDate >= '2027-02-01' && a.startDate <= '2027-02-28')
+        .map((a) => [a.startDate, a.endDate, a.status]);
+
+    // A visitor stroke on a canonical id forks a sandbox and lands on the remapped person.
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/absences/paint',
+      payload: { personId: target.id, startDate: '2027-02-01', endDate: '2027-02-12', status: 'confirmed', note: 'Ski trip' },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.headers['x-sandbox-forked']).toBe('true');
+    const cookie = extractCookieHeader(first.headers['set-cookie'], 'wp_sandbox')!;
+    const painted = first.json<PaintResult>();
+    expect(painted.personId).not.toBe(target.id);
+    expect(inFeb(painted)).toEqual([['2027-02-01', '2027-02-12', 'confirmed']]);
+
+    // A stroke inside the record splits it; the new status replaces, it does not stack.
+    const split = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/absences/paint',
+        headers: { cookie },
+        payload: { personId: painted.personId, startDate: '2027-02-05', endDate: '2027-02-06', status: 'half_day' },
+      })
+    ).json<PaintResult>();
+    expect(split.changes).toEqual({ deleted: 0, updated: 1, created: 2 });
+    expect(inFeb(split)).toEqual([
+      ['2027-02-01', '2027-02-04', 'confirmed'],
+      ['2027-02-05', '2027-02-06', 'half_day'],
+      ['2027-02-07', '2027-02-12', 'confirmed'],
+    ]);
+    expect(split.absences.find((a) => a.startDate === '2027-02-07')?.note).toBe('Ski trip');
+
+    // Erasing across all three removes the middle and trims the outer two.
+    const erased = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/absences/paint',
+        headers: { cookie },
+        payload: { personId: painted.personId, startDate: '2027-02-04', endDate: '2027-02-09', status: null },
+      })
+    ).json<PaintResult>();
+    expect(erased.changes).toEqual({ deleted: 1, updated: 2, created: 0 });
+    expect(inFeb(erased)).toEqual([
+      ['2027-02-01', '2027-02-03', 'confirmed'],
+      ['2027-02-10', '2027-02-12', 'confirmed'],
+    ]);
+
+    // Concurrent strokes on one person are serialized: no day ends up under two records.
+    await Promise.all(
+      (['preliminary', 'other_leave', 'confirmed', 'half_day'] as const).map((status, i) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/absences/paint',
+          headers: { cookie },
+          payload: { personId: painted.personId, startDate: `2027-02-1${i}`, endDate: '2027-02-20', status },
+        }),
+      ),
+    );
+    const after = (await app.inject({ method: 'GET', url: `/api/absences?personId=${painted.personId}`, headers: { cookie } })).json<
+      Array<{ startDate: string; endDate: string }>
+    >();
+    const sorted = [...after].sort((a, b) => a.startDate.localeCompare(b.startDate));
+    for (let i = 1; i < sorted.length; i += 1) {
+      expect(sorted[i]!.startDate > sorted[i - 1]!.endDate).toBe(true);
+    }
+
+    // Refusals: a person of another workspace, a reversed range.
+    const foreign = await app.inject({
+      method: 'POST',
+      url: '/api/absences/paint',
+      headers: { cookie },
+      payload: { personId: '00000000-0000-4000-8000-000000000000', startDate: '2027-02-01', endDate: '2027-02-01', status: 'confirmed' },
+    });
+    expect(foreign.statusCode).toBe(400);
+    const reversed = await app.inject({
+      method: 'POST',
+      url: '/api/absences/paint',
+      headers: { cookie },
+      payload: { personId: painted.personId, startDate: '2027-02-02', endDate: '2027-02-01', status: 'confirmed' },
+    });
+    expect(reversed.statusCode).toBe(400);
+
+    // The canonical workspace never saw any of it.
+    const canonicalAfter = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    expect(canonicalAfter.absences.filter((a) => a.personId === target.id)).toEqual(
+      canonical.absences.filter((a) => a.personId === target.id),
+    );
+  });
 });

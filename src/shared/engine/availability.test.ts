@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { WorkspaceBuilder } from './__fixtures__/workspace.js';
-import { aggregateWeekly, CapacityIndex, computeDailyCapacity } from './availability.js';
+import {
+  aggregateWeekly,
+  CapacityIndex,
+  computeDailyCapacity,
+  dominantAbsence,
+  type UnavailabilityReason,
+} from './availability.js';
+import type { AbsenceStatus } from '../types.js';
 import {
   addDays,
   daysBetween,
@@ -218,5 +225,20 @@ describe('daily and weekly series (F2: no date ceiling)', () => {
     expect(weeks).toEqual([
       { week: '2028-W23', weekStart: '2028-06-05', workdays: [], roles: [], teams: [] },
     ]);
+  });
+});
+
+describe('dominantAbsence', () => {
+  const a = (absenceId: string, status: AbsenceStatus): UnavailabilityReason => ({ kind: 'absence', absenceId, status });
+  const holiday: UnavailabilityReason = { kind: 'holiday', holidayKind: 'public_holiday', name: 'X', calendarCode: 'SE' };
+
+  it('picks the record personDay counts most, not the first one listed', () => {
+    expect(dominantAbsence([holiday, a('p', 'preliminary'), a('h', 'half_day'), a('c', 'confirmed')])?.absenceId).toBe('c');
+    expect(dominantAbsence([a('p', 'preliminary'), a('h', 'half_day')])?.absenceId).toBe('h');
+  });
+
+  it('keeps the earlier of two equal records, and returns nothing without an absence', () => {
+    expect(dominantAbsence([a('c1', 'confirmed'), a('c2', 'parental_leave')])?.absenceId).toBe('c1');
+    expect(dominantAbsence([holiday])).toBeUndefined();
   });
 });

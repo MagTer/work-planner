@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2, U3, U4]
+units_done: [U1, U2, U3, U4, U5]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -448,3 +448,47 @@ Unless marked as decided, the choices below are inferences, each open to reversa
 
 The `.xlsx` export follows the same sheet layout, and what that layout cannot hold is listed
 at the top of `src/server/xlsx/export.ts`. The JSON export is lossless.
+
+---
+
+## 8. `U5` operational timeline — interpretations and verification (2026-12-01)
+
+Built in `src/client/` (`App.tsx`, `timeline/`, `panels/`, `i18n/`) plus one endpoint,
+`POST /api/absences/paint` (`src/shared/absencePaint.ts` decides the record changes, the server
+applies them in one transaction with the person row locked). Capacity and findings come from
+`/api/capacity` and `/api/findings`; the person-day cells of the absence grid use the engine's
+own `CapacityIndex.personDay`, built in the browser from `/api/workspace`, so the grid shows
+exactly what capacity counts.
+
+**The view is a URL contract** for the Årshjul drill-down of `work-planner:WORK-PLANNER-U6`:
+`/?from=<ISO date>&zoom=2w|6w|quarter&team=<team name>&role=<role>&manager=<name>&country=<calendar code>&collisions=1`.
+`from` is moved to its week's Monday; anything unreadable falls back to today's week and no
+filter (`src/client/timeline/view.ts`). Every filter is a value, never a record id: a
+visitor's first write forks a sandbox that renumbers every id, and a filter by team id then
+matched nobody (found by the PR #8 review, measured 7 people → 0 in the browser).
+
+Unless marked as decided, each choice below is an inference, open to reversal.
+
+| # | Choice | Inferred from |
+|---|---|---|
+| K1 | *Collisions only* narrows the People band to the people the findings in view name: the lead of a lead finding, the developers of a short-handed lead team who are not fully there that day, and the people of a breached role who are not fully there that day. Other bands are not filtered. | `R1.2` lists it among the people filters; the findings carry no person list, so "not fully there" is read from the engine's person-day. |
+| K2 | *Quarter* zoom is 13 weeks from the anchor week, not a calendar quarter. | Every zoom starts on the anchor week's Monday, so navigation stays one rule. |
+| K3 | The *active deploy team* of a week is the lead team of that ISO week's earliest deploy slot that has one, shown Monday to Sunday; a later slot in the same week is not drawn in that lane (the first version drew every slot there while the developer row used only the earliest, found by the PR #8 review). | `F4.2` judges capacity inside "that week's Deploy Lead Team". |
+| K4 | A paint stroke replaces what it covers, and erase cuts records at the stroke's edges. | The engine lets the largest share of overlapping records win, so stacking a half day on a vacation would change nothing. |
+| K5 | Capacity cells are shaded by share available, with no colour for "too low". Red and amber appear only where the engine reported a finding. | `Judgements in code` (`AGENTS.md`): the client does not compare against floors itself. |
+| K6 | The interface is English (`src/client/i18n/en.ts`, dates as `en-GB`). | The workbook and the earlier scaffold are English. A Swedish catalogue is a second file with the same keys. |
+| K7 | While one write is in flight the interface refuses another, rather than queueing it. | A visitor's first write forks a sandbox that renumbers every id; a queued write built from the old snapshot would name ids the sandbox does not have. |
+
+**Not built in `U5`:** editing people, teams, holiday calendars and planning items in the
+interface (the API has them; `R3.3` editable holiday sets and the period manager are `U6`), notes
+on painted absences, and the sandbox banner with reset and admin unlock (`U7`).
+
+**Verified 2026-12-01:** unit tests for the paint planner, view state, lane packing, people
+filters and every finding text; a Postgres integration test of the paint endpoint, whose
+concurrency check failed 3 of 3 runs with the row lock removed. In headless Chromium, through
+the built server on a fresh seeded database, with no console errors: all five bands at every
+zoom; a drag-painted vacation (7–9 Dec) forked a sandbox and an erase click on 8 Dec split it;
+the top lead candidate was assigned; a rotation was previewed and applied; arrow keys,
+Shift+arrow, `T` and `1`–`3` moved the view and the URL; *Collisions only* narrowed 54 people
+to 5. **Not verified:** painting by touch (pointer capture is set, never run on a touch device),
+and screen-reader use.

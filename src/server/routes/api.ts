@@ -2,6 +2,7 @@ import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import {
+  type AbsenceStatus,
   addDays,
   aggregateWeekly,
   CapacityIndex,
@@ -11,6 +12,7 @@ import {
   daysBetween,
   DEFAULT_ENGINE_OPTIONS,
   ENGINE_MAX_RANGE_DAYS,
+  OPERATIONS_TIME_ZONE,
   evaluateFindings,
   findingsQuerySchema,
   importQuerySchema,
@@ -27,6 +29,8 @@ import {
   createPlanningItemSchema,
   createTeamSchema,
   isoDateSchema,
+  paintAbsenceSchema,
+  planAbsencePaint,
   planningStreamSchema,
   processAreaSchema,
   updateAbsenceSchema,
@@ -105,11 +109,6 @@ interface WriteContext {
 
 const idParamSchema = z.object({ id: uuidSchema });
 
-/**
- * Timezone that decides what "today" is when a findings request does not say: the operation
- * the workbook planned runs on Swedish time (its Operations band is the Swedish calendar).
- */
-const OPERATIONS_TIME_ZONE = 'Europe/Stockholm';
 const loginBodySchema = z.object({ password: z.string().min(1).max(256) });
 
 const dateRangeQuerySchema = z.object({
@@ -1173,6 +1172,68 @@ export function registerApiRoutes(
 
       await db.delete(absences).where(eq(absences.id, targetId));
       return { status: 204 };
+      });
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  // Drag-to-paint (work-planner:WORK-PLANNER-U5): one stroke sets or erases a range of one
+  // person's days. src/shared/absencePaint.ts decides the record changes; this applies them in
+  // one transaction with the person row locked, so two strokes on the same person cannot
+  // interleave and leave overlapping records the engine would read as the larger share.
+  app.post('/api/absences/paint', async (request, reply) => {
+    try {
+      const body = paintAbsenceSchema.parse(request.body);
+      return await withWriteContext(request, reply, async (ctx) => {
+        const personId = remapId(ctx, body.personId);
+        const result = await db.transaction(async (tx) => {
+          const [person] = await tx
+            .select({ id: people.id })
+            .from(people)
+            .where(and(eq(people.id, personId), eq(people.workspaceId, ctx.workspace.id)))
+            .for('update');
+          if (!person) throw new ApiHttpError(400, 'Invalid personId for workspace');
+
+          const existing = await tx
+            .select()
+            .from(absences)
+            .where(eq(absences.personId, personId));
+          // absences_status_chk holds the column to the AbsenceStatus values, as sandbox.ts relies on.
+          const plan = planAbsencePaint(
+            existing.map((a) => ({ ...a, status: a.status as AbsenceStatus })),
+            { ...body, personId },
+          );
+
+          if (plan.deletes.length > 0) {
+            await tx.delete(absences).where(inArray(absences.id, plan.deletes));
+          }
+          for (const u of plan.updates) {
+            await tx
+              .update(absences)
+              .set({ startDate: u.startDate, endDate: u.endDate })
+              .where(eq(absences.id, u.id));
+          }
+          if (plan.creates.length > 0) {
+            await tx.insert(absences).values(plan.creates.map((c) => ({ personId, ...c })));
+          }
+
+          const after = await tx
+            .select()
+            .from(absences)
+            .where(eq(absences.personId, personId))
+            .orderBy(asc(absences.startDate));
+          return {
+            personId,
+            changes: {
+              deleted: plan.deletes.length,
+              updated: plan.updates.length,
+              created: plan.creates.length,
+            },
+            absences: after,
+          };
+        });
+        return { status: 200, body: result };
       });
     } catch (err) {
       return handleApiError(err, reply);

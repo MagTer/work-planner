@@ -38,6 +38,13 @@ export interface EngineOptions {
   developerRole: string;
 }
 
+/**
+ * Timezone that decides what "today" is, for a findings request that does not say and for the
+ * client's *Jump to today*: the operation the workbook planned runs on Swedish time (its
+ * Operations band is the Swedish calendar).
+ */
+export const OPERATIONS_TIME_ZONE = 'Europe/Stockholm';
+
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   operationsCalendarCode: 'SE',
   developerRole: 'Developer',
@@ -110,6 +117,30 @@ export interface OperationsDay {
   holidays: Array<Pick<HolidayEntry, 'id' | 'name' | 'kind'>>;
   /** Weekday that is not a public holiday or bridge day in the operations calendar. */
   isOperationalWorkday: boolean;
+}
+
+/**
+ * The absence reason that decides a person-day, by the same weights `personDay` applies: the
+ * largest confirmed share, then the largest preliminary share, then the earlier record in
+ * `reasons`. For display — an absence grid that drew the first overlapping record would show a
+ * status the capacity numbers do not count (PR #8 review).
+ */
+export function dominantAbsence(
+  reasons: readonly UnavailabilityReason[],
+): Extract<UnavailabilityReason, { kind: 'absence' }> | undefined {
+  let best: Extract<UnavailabilityReason, { kind: 'absence' }> | undefined;
+  for (const r of reasons) {
+    if (r.kind !== 'absence') continue;
+    if (
+      !best ||
+      CONFIRMED_WEIGHT[r.status] > CONFIRMED_WEIGHT[best.status] ||
+      (CONFIRMED_WEIGHT[r.status] === CONFIRMED_WEIGHT[best.status] &&
+        PRELIMINARY_WEIGHT[r.status] > PRELIMINARY_WEIGHT[best.status])
+    ) {
+      best = r;
+    }
+  }
+  return best;
 }
 
 /** Rounds away float noise from summed weights (0.1 + 0.2) without hiding real fractions. */
