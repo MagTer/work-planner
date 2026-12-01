@@ -5,7 +5,6 @@
 export const en = {
   'app.brandMark': 'W',
   'app.title': 'Work Planner',
-  'app.subtitle': 'Operational timeline, absences and deploy planning',
   'app.connecting': 'Connecting…',
   'app.apiOffline': 'API offline',
   'app.version': '{name} v{version}',
@@ -64,18 +63,9 @@ export const en = {
   'band.operations': 'Operations',
   'band.collisions': 'Collision warnings',
   'band.availability': 'Active deploy team & role availability',
-  'band.capacity': 'Capacity & Deploy Lead',
   'band.hr': 'HR',
-  'band.hrReminders': 'HR & Reminders',
   'band.people': 'People / absences',
-  'band.teamAbsences': 'Team & Absences',
-  'band.expand': 'Expand {band}',
-  'band.collapse': 'Collapse {band}',
 
-  'roles.showMore': '+ Show {count} other roles',
-  'roles.hideMore': 'Hide other roles',
-  'team.crossTeam': 'Cross-team',
-  'team.groupHeader': '{name} · {count}',
 
   'row.holidays': 'Public holidays ({code})',
   'row.holidaysMissing': 'Holidays: calendar {code} not found',
@@ -98,7 +88,6 @@ export const en = {
   'header.week': 'W{week}',
   'header.holidays': 'Holidays, every country',
   'header.holidaysOn': 'Holidays: {list}',
-  'header.dayWarnings': '{date}: {count} warnings',
 
   'cell.capacity': '{confirmed} of {total} available ({worstCase} if every preliminary absence happens)',
   'cell.noLeadTeam': 'No lead team this week',
@@ -263,7 +252,7 @@ export const en = {
   'annual.hub.reminders': '{count} active reminders',
 
   'annual.legend.title': 'Annual wheel rings',
-  'annual.legend.capacity': 'Weekly absence squeeze (red/amber dots = engine warnings)',
+  'annual.legend.capacity': 'Weekly availability share (red/amber dots = engine warnings)',
   'annual.legend.reminderArc': 'Reminder (R) → Deadline (D) lead time',
   'annual.legend.today': 'Today marker',
   'annual.legend.tentative': 'Dashed outline = to be confirmed',
