@@ -6,6 +6,7 @@ import {
   addDays,
   aggregateWeekly,
   CapacityIndex,
+  bootstrapYearRequestSchema,
   capacityQuerySchema,
   computeDailyCapacity,
   createAbsenceSchema,
@@ -18,6 +19,7 @@ import {
   importQuerySchema,
   leadCandidatesQuerySchema,
   planRotation,
+  planYearBootstrap,
   rankLeadCandidates,
   RotationError,
   rotationRequestSchema,
@@ -65,6 +67,7 @@ import {
   planningItems,
   roleCapacityRules,
   teams,
+  workspaces,
 } from '../db/schema.js';
 import { resetCanonicalWorkspace } from '../db/seed.js';
 import { replaceWorkspaceContents } from '../xlsx/commit.js';
@@ -1573,6 +1576,7 @@ export function registerApiRoutes(
             .select({ id: deploySlots.id })
             .from(deploySlots)
             .where(eq(deploySlots.workspaceId, ctx.workspace.id))
+            .orderBy(asc(deploySlots.id))
             .for('update');
           const index = await loadEngineIndex(ctx.workspace, tx);
           const assignments = planRotation({
@@ -1715,6 +1719,121 @@ export function registerApiRoutes(
         .header('Content-Type', XLSX_CONTENT_TYPE)
         .header('Content-Disposition', 'attachment; filename="work-planner.xlsx"')
         .send(Buffer.from(bytes));
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+
+  // --- Annual recurrence & year bootstrap (work-planner:WORK-PLANNER-U6) ---
+
+  app.post('/api/planning-items/bootstrap/preview', async (request, reply) => {
+    try {
+      const body = bootstrapYearRequestSchema.parse(request.body);
+      const workspace = await resolveReadWorkspace(
+        db,
+        request.cookies[SANDBOX_COOKIE_NAME],
+      );
+      const index = await loadEngineIndex(workspace);
+      return planYearBootstrap(index.workspace, body);
+    } catch (err) {
+      return handleApiError(err, reply);
+    }
+  });
+
+  const MAX_BOOTSTRAP_PLANNING_ITEMS = 500;
+  const MAX_BOOTSTRAP_DEPLOY_SLOTS = 60;
+  const BOOTSTRAP_INSERT_CHUNK = 100;
+
+  app.post('/api/planning-items/bootstrap/apply', async (request, reply) => {
+    try {
+      const body = bootstrapYearRequestSchema.parse(request.body);
+      return await withWriteContext(request, reply, async (ctx) => {
+        const result = await db.transaction(async (tx) => {
+          // Lock the workspace row FOR NO KEY UPDATE so concurrent bootstrap requests serialize
+          // cleanly without conflicting with child-table FOR KEY SHARE FK locks, then lock the
+          // workspace's deploy_slots rows FOR UPDATE (matching rotation/apply) so in-flight
+          // rotation or slot edits finish before bootstrap plans deploy slots.
+          await tx
+            .select({ id: workspaces.id })
+            .from(workspaces)
+            .where(eq(workspaces.id, ctx.workspace.id))
+            .for('no key update');
+          await tx
+            .select({ id: deploySlots.id })
+            .from(deploySlots)
+            .where(eq(deploySlots.workspaceId, ctx.workspace.id))
+            .orderBy(asc(deploySlots.id))
+            .for('update');
+
+          const index = await loadEngineIndex(ctx.workspace, tx);
+          const plan = planYearBootstrap(index.workspace, body);
+
+          if (plan.planningItemsToCreate.length > MAX_BOOTSTRAP_PLANNING_ITEMS) {
+            throw new ApiHttpError(
+              400,
+              `Bootstrap would create ${plan.planningItemsToCreate.length} planning items, exceeding the limit of ${MAX_BOOTSTRAP_PLANNING_ITEMS} per request`,
+            );
+          }
+          if (plan.deploySlotsToCreate.length > MAX_BOOTSTRAP_DEPLOY_SLOTS) {
+            throw new ApiHttpError(
+              400,
+              `Bootstrap would create ${plan.deploySlotsToCreate.length} deploy slots, exceeding the limit of ${MAX_BOOTSTRAP_DEPLOY_SLOTS} per request`,
+            );
+          }
+
+          const validatedItems = plan.planningItemsToCreate.map((it) =>
+            createPlanningItemSchema.parse(it),
+          );
+          const validatedSlots = plan.deploySlotsToCreate.map((sl) =>
+            createDeploySlotSchema.parse(sl),
+          );
+
+          for (let i = 0; i < validatedItems.length; i += BOOTSTRAP_INSERT_CHUNK) {
+            const chunk = validatedItems.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
+            await tx.insert(planningItems).values(
+              chunk.map((it) => ({
+                workspaceId: ctx.workspace.id,
+                stream: it.stream,
+                processArea: it.processArea ?? null,
+                title: it.title,
+                startDate: it.startDate,
+                endDate: it.endDate,
+                reminderDate: it.reminderDate ?? null,
+                deadlineDate: it.deadlineDate ?? null,
+                isTentative: it.isTentative ?? false,
+                ownerRole: it.ownerRole ?? null,
+                recurrenceRule: it.recurrenceRule ?? null,
+                notes: it.notes ?? null,
+              })),
+            );
+          }
+
+          for (let i = 0; i < validatedSlots.length; i += BOOTSTRAP_INSERT_CHUNK) {
+            const chunk = validatedSlots.slice(i, i + BOOTSTRAP_INSERT_CHUNK);
+            await tx.insert(deploySlots).values(
+              chunk.map((sl) => ({
+                workspaceId: ctx.workspace.id,
+                deployDate: sl.deployDate,
+                status: sl.status ?? 'deploy',
+                leadTeamId: sl.leadTeamId ?? null,
+                leadPersonId: sl.leadPersonId ?? null,
+                comment: sl.comment ?? null,
+              })),
+            );
+          }
+
+          return {
+            year: plan.year,
+            createdPlanningItems: plan.planningItemsToCreate.length,
+            createdDeploySlots: plan.deploySlotsToCreate.length,
+            skippedExisting: plan.skippedExisting,
+            unrecognizedRules: plan.unrecognizedRules,
+          };
+        });
+
+        return { status: 200, body: result };
+      });
     } catch (err) {
       return handleApiError(err, reply);
     }

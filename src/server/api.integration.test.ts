@@ -1413,4 +1413,180 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       canonical.absences.filter((a) => a.personId === target.id),
     );
   });
+
+  it('previews and applies annual recurrence year bootstrap atomically and idempotently (work-planner:WORK-PLANNER-U6)', async () => {
+    const canonicalBefore = (
+      await app.inject({ method: 'GET', url: '/api/workspace' })
+    ).json<WorkspaceSnapshot>();
+
+    // Preview is read-only: never forks a sandbox.
+    const previewRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/preview',
+      payload: { year: 2028, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+    });
+    expect(previewRes.statusCode).toBe(200);
+    expect(previewRes.headers['x-sandbox-forked']).toBeUndefined();
+    expect(previewRes.headers['set-cookie']).toBeUndefined();
+    const preview = previewRes.json<{
+      year: number;
+      planningItemsToCreate: unknown[];
+      deploySlotsToCreate: unknown[];
+      unrecognizedRules: unknown[];
+    }>();
+    expect(preview.year).toBe(2028);
+    expect(preview.planningItemsToCreate.length).toBeGreaterThan(20);
+    expect(preview.deploySlotsToCreate).toHaveLength(52);
+    expect(preview.unrecognizedRules).toEqual([]);
+
+    // Apply as visitor forks a sandbox and persists both planning items and deploy slots.
+    const applyRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/apply',
+      payload: { year: 2028, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+    });
+    expect(applyRes.statusCode).toBe(200);
+    expect(applyRes.headers['x-sandbox-forked']).toBe('true');
+    const cookie = extractCookieHeader(applyRes.headers['set-cookie'], 'wp_sandbox')!;
+    expect(cookie).toBeTruthy();
+    const applied = applyRes.json<{
+      year: number;
+      createdPlanningItems: number;
+      createdDeploySlots: number;
+    }>();
+    expect(applied.createdPlanningItems).toBe(preview.planningItemsToCreate.length);
+    expect(applied.createdDeploySlots).toBe(52);
+
+    // Repeating apply for 2028 in the same sandbox is a no-op (idempotent).
+    const repeatRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/apply',
+      headers: { cookie },
+      payload: { year: 2028, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+    });
+    expect(repeatRes.statusCode).toBe(200);
+    expect(repeatRes.json()).toMatchObject({
+      year: 2028,
+      createdPlanningItems: 0,
+      createdDeploySlots: 0,
+    });
+
+    // Concurrent bootstrap requests for 2029 serialize cleanly on the workspace lock.
+    const [r1, r2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/planning-items/bootstrap/apply',
+        headers: { cookie },
+        payload: { year: 2029, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/planning-items/bootstrap/apply',
+        headers: { cookie },
+        payload: { year: 2029, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+      }),
+    ]);
+    expect([r1.statusCode, r2.statusCode]).toEqual([200, 200]);
+    const b1 = r1.json<{ createdPlanningItems: number; createdDeploySlots: number }>();
+    const b2 = r2.json<{ createdPlanningItems: number; createdDeploySlots: number }>();
+    expect(b1.createdDeploySlots + b2.createdDeploySlots).toBe(52);
+    expect(Math.min(b1.createdDeploySlots, b2.createdDeploySlots)).toBe(0);
+    expect(Math.min(b1.createdPlanningItems, b2.createdPlanningItems)).toBe(0);
+    expect(Math.max(b1.createdPlanningItems, b2.createdPlanningItems)).toBeGreaterThan(20);
+
+    // bootstrap/apply locks deploy_slots FOR UPDATE so an in-flight slot update finishes first
+    // and bootstrap sees the updated lead team rather than stale data.
+    const sandbox2029 = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const last2029 = [...sandbox2029.deploySlots]
+      .filter((s) => s.deployDate.startsWith('2029-'))
+      .sort((a, b) => a.deployDate.localeCompare(b.deployDate))
+      .pop()!;
+    const rotatingTeams = sandbox2029.teams
+      .filter((t) => t.participatesInDeployRotation)
+      .sort((a, b) => (a.rotationOrder ?? 999) - (b.rotationOrder ?? 999));
+    const switchedTeam = rotatingTeams.find((t) => t.id !== last2029.leadTeamId)!;
+
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+    let lockHeld!: () => void;
+    const lockReady = new Promise<void>((r) => {
+      lockHeld = r;
+    });
+    const concurrentSlotEdit = dbHandle.sql.begin(async (tx) => {
+      await tx`UPDATE deploy_slots SET lead_team_id = ${switchedTeam.id} WHERE id = ${last2029.id}`;
+      lockHeld();
+      await gate;
+    });
+    await lockReady;
+
+    let bootstrapDone = false;
+    const boot2030Promise = app
+      .inject({
+        method: 'POST',
+        url: '/api/planning-items/bootstrap/apply',
+        headers: { cookie },
+        payload: { year: 2030, includePlanningItems: false, includeDeploySlots: true, deploysPerTeam: 4 },
+      })
+      .then((res) => {
+        bootstrapDone = true;
+        return res;
+      });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(bootstrapDone).toBe(false);
+    releaseLock();
+    await concurrentSlotEdit;
+    const boot2030Res = await boot2030Promise;
+    expect(boot2030Res.statusCode).toBe(200);
+    const sandbox2030 = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const first2030 = sandbox2030.deploySlots
+      .filter((s) => s.deployDate.startsWith('2030-'))
+      .sort((a, b) => a.deployDate.localeCompare(b.deployDate))[0]!;
+    // Because last2029 was updated to switchedTeam (run of 1), first2030 must continue with switchedTeam.
+    expect(first2030.leadTeamId).toBe(switchedTeam.id);
+
+    // Row cap: >500 generated planning items in one apply is rejected with HTTP 400 and inserts nothing.
+    for (let i = 0; i < 10; i++) {
+      const addRes = await app.inject({
+        method: 'POST',
+        url: '/api/planning-items',
+        headers: { cookie },
+        payload: {
+          stream: 'ceremony',
+          processArea: 'WEB',
+          title: `Weekly Flood Series #${i}`,
+          startDate: '2026-01-05',
+          endDate: '2026-01-05',
+          recurrenceRule: 'WEEKLY:MON',
+        },
+      });
+      expect(addRes.statusCode).toBe(201);
+    }
+    const beforeCapped = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    const cappedRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/apply',
+      headers: { cookie },
+      payload: { year: 2031, includePlanningItems: true, includeDeploySlots: false, deploysPerTeam: 4 },
+    });
+    expect(cappedRes.statusCode).toBe(400);
+    const afterCapped = (
+      await app.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+    ).json<WorkspaceSnapshot>();
+    expect(afterCapped.planningItems).toHaveLength(beforeCapped.planningItems.length);
+
+    // Canonical workspace was never mutated.
+    const canonicalAfter = (
+      await app.inject({ method: 'GET', url: '/api/workspace' })
+    ).json<WorkspaceSnapshot>();
+    expect(canonicalAfter.planningItems).toHaveLength(canonicalBefore.planningItems.length);
+    expect(canonicalAfter.deploySlots).toHaveLength(canonicalBefore.deploySlots.length);
+  });
 });

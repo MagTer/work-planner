@@ -417,3 +417,13 @@ export const importQuerySchema = z.object({
   targetYear: z.coerce.number().int().min(2000).max(2100).optional(),
 });
 export type ImportQuery = z.infer<typeof importQuerySchema>;
+
+// --- Annual recurrence & year bootstrap (work-planner:WORK-PLANNER-U6) ---
+
+export const bootstrapYearRequestSchema = z.object({
+  year: z.number().int().min(2000).max(2100),
+  includePlanningItems: z.boolean().default(true),
+  includeDeploySlots: z.boolean().default(true),
+  deploysPerTeam: z.number().int().min(1).max(52).default(4),
+});
+export type BootstrapYearRequest = z.infer<typeof bootstrapYearRequestSchema>;
