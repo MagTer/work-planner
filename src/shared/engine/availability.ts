@@ -38,6 +38,13 @@ export interface EngineOptions {
   developerRole: string;
 }
 
+/**
+ * Timezone that decides what "today" is, for a findings request that does not say and for the
+ * client's *Jump to today*: the operation the workbook planned runs on Swedish time (its
+ * Operations band is the Swedish calendar).
+ */
+export const OPERATIONS_TIME_ZONE = 'Europe/Stockholm';
+
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   operationsCalendarCode: 'SE',
   developerRole: 'Developer',
