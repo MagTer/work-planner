@@ -1413,4 +1413,92 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       canonical.absences.filter((a) => a.personId === target.id),
     );
   });
+
+  it('previews and applies annual recurrence year bootstrap atomically and idempotently (work-planner:WORK-PLANNER-U6)', async () => {
+    const canonicalBefore = (
+      await app.inject({ method: 'GET', url: '/api/workspace' })
+    ).json<WorkspaceSnapshot>();
+
+    // Preview is read-only: never forks a sandbox.
+    const previewRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/preview',
+      payload: { year: 2028, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+    });
+    expect(previewRes.statusCode).toBe(200);
+    expect(previewRes.headers['x-sandbox-forked']).toBeUndefined();
+    expect(previewRes.headers['set-cookie']).toBeUndefined();
+    const preview = previewRes.json<{
+      year: number;
+      planningItemsToCreate: unknown[];
+      deploySlotsToCreate: unknown[];
+      unrecognizedRules: unknown[];
+    }>();
+    expect(preview.year).toBe(2028);
+    expect(preview.planningItemsToCreate.length).toBeGreaterThan(20);
+    expect(preview.deploySlotsToCreate).toHaveLength(52);
+    expect(preview.unrecognizedRules).toEqual([]);
+
+    // Apply as visitor forks a sandbox and persists both planning items and deploy slots.
+    const applyRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/apply',
+      payload: { year: 2028, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+    });
+    expect(applyRes.statusCode).toBe(200);
+    expect(applyRes.headers['x-sandbox-forked']).toBe('true');
+    const cookie = extractCookieHeader(applyRes.headers['set-cookie'], 'wp_sandbox')!;
+    expect(cookie).toBeTruthy();
+    const applied = applyRes.json<{
+      year: number;
+      createdPlanningItems: number;
+      createdDeploySlots: number;
+    }>();
+    expect(applied.createdPlanningItems).toBe(preview.planningItemsToCreate.length);
+    expect(applied.createdDeploySlots).toBe(52);
+
+    // Repeating apply for 2028 in the same sandbox is a no-op (idempotent).
+    const repeatRes = await app.inject({
+      method: 'POST',
+      url: '/api/planning-items/bootstrap/apply',
+      headers: { cookie },
+      payload: { year: 2028, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+    });
+    expect(repeatRes.statusCode).toBe(200);
+    expect(repeatRes.json()).toMatchObject({
+      year: 2028,
+      createdPlanningItems: 0,
+      createdDeploySlots: 0,
+    });
+
+    // Concurrent bootstrap requests for 2029 serialize cleanly on the workspace lock.
+    const [r1, r2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/planning-items/bootstrap/apply',
+        headers: { cookie },
+        payload: { year: 2029, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/planning-items/bootstrap/apply',
+        headers: { cookie },
+        payload: { year: 2029, includePlanningItems: true, includeDeploySlots: true, deploysPerTeam: 4 },
+      }),
+    ]);
+    expect([r1.statusCode, r2.statusCode]).toEqual([200, 200]);
+    const b1 = r1.json<{ createdPlanningItems: number; createdDeploySlots: number }>();
+    const b2 = r2.json<{ createdPlanningItems: number; createdDeploySlots: number }>();
+    expect(b1.createdDeploySlots + b2.createdDeploySlots).toBe(52);
+    expect(Math.min(b1.createdDeploySlots, b2.createdDeploySlots)).toBe(0);
+    expect(Math.min(b1.createdPlanningItems, b2.createdPlanningItems)).toBe(0);
+    expect(Math.max(b1.createdPlanningItems, b2.createdPlanningItems)).toBeGreaterThan(20);
+
+    // Canonical workspace was never mutated.
+    const canonicalAfter = (
+      await app.inject({ method: 'GET', url: '/api/workspace' })
+    ).json<WorkspaceSnapshot>();
+    expect(canonicalAfter.planningItems).toHaveLength(canonicalBefore.planningItems.length);
+    expect(canonicalAfter.deploySlots).toHaveLength(canonicalBefore.deploySlots.length);
+  });
 });

@@ -2,11 +2,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import {
   workspaceSnapshotSchema,
+  type BootstrapYearPlan,
+  type BootstrapYearRequest,
   type DailyCapacity,
   type DeploySlot,
   type Evaluation,
   type LeadCandidate,
   type RotationAssignment,
+  type WeeklyCapacity,
   type WorkspaceSnapshot,
 } from '../shared/index.js';
 import { t } from './i18n/index.js';
@@ -74,6 +77,24 @@ export interface CapacityResponse {
 export async function fetchCapacity(from: string, to: string): Promise<CapacityResponse> {
   const q = new URLSearchParams({ from, to, granularity: 'day' });
   return (await request<CapacityResponse>('GET', `/api/capacity?${q}`)).data;
+}
+
+
+export interface WeeklyCapacityResponse {
+  from: string;
+  to: string;
+  operationsCalendarCode: string;
+  operationsCalendarFound: boolean;
+  weeks: WeeklyCapacity[];
+}
+
+export async function fetchWeeklyCapacity(from: string, to: string): Promise<WeeklyCapacityResponse> {
+  const q = new URLSearchParams({ from, to, granularity: 'week' });
+  return (await request<WeeklyCapacityResponse>('GET', `/api/capacity?${q}`)).data;
+}
+
+export async function previewYearBootstrap(body: BootstrapYearRequest): Promise<BootstrapYearPlan> {
+  return (await request<BootstrapYearPlan>('POST', '/api/planning-items/bootstrap/preview', body)).data;
 }
 
 export async function fetchFindings(from: string, to: string, today: string): Promise<Evaluation> {

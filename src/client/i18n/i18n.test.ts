@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Finding } from '../../shared/index.js';
 import { en } from './en.js';
 import { describeFinding } from './findings.js';
-import { formatDate, t } from './index.js';
+import { formatDate, formatMonthName, formatPercent, formatShortMonth, t } from './index.js';
 
 const names = {
   team: (id: string | null) => (id === 't' ? 'Platform' : undefined),
@@ -114,6 +114,13 @@ describe('t', () => {
 
   it('formats ISO calendar dates without a timezone shift', () => {
     expect(formatDate('2026-12-01')).toBe('1 Dec 2026');
+  });
+
+  it('formats calendar years without thousands separators when passed as strings, and formats months/percents', () => {
+    expect(t('annual.quarterRange', { quarter: 3, year: String(2026) })).toBe('Q3 2026');
+    expect(formatShortMonth(2026, 7)).toBe('Jul');
+    expect(formatMonthName(2026, 7)).toBe('July');
+    expect(formatPercent(0.875)).toBe('88%');
   });
 });
 

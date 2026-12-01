@@ -49,3 +49,18 @@ export function formatWeekdayInitial(iso: string): string {
 export function formatList(items: string[]): string {
   return new Intl.ListFormat(LOCALE, { style: 'long', type: 'conjunction' }).format(items);
 }
+
+const shortMonthFormat = new Intl.DateTimeFormat(LOCALE, { month: 'short', timeZone: 'UTC' });
+export function formatShortMonth(year: number, month1Based: number): string {
+  return shortMonthFormat.format(new Date(Date.UTC(year, month1Based - 1, 1)));
+}
+
+const longMonthFormat = new Intl.DateTimeFormat(LOCALE, { month: 'long', timeZone: 'UTC' });
+export function formatMonthName(year: number, month1Based: number): string {
+  return longMonthFormat.format(new Date(Date.UTC(year, month1Based - 1, 1)));
+}
+
+const percentFormat = new Intl.NumberFormat(LOCALE, { style: 'percent', maximumFractionDigits: 0 });
+export function formatPercent(share: number): string {
+  return percentFormat.format(share);
+}

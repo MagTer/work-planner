@@ -26,7 +26,7 @@ units_after:
   U7: [U5, U6]
   U8: [U7]
 units_merged: []
-units_done: [U1, U2, U3, U4, U5]
+units_done: [U1, U2, U3, U4, U5, U6]
 ---
 
 # WORK-PLANNER-DESIGN — replacing `Team Planning.xlsx` with `workplanner.ternstrom.net` on `lab`
@@ -492,3 +492,44 @@ the top lead candidate was assigned; a rotation was previewed and applied; arrow
 Shift+arrow, `T` and `1`–`3` moved the view and the URL; *Collisions only* narrowed 54 people
 to 5. **Not verified:** painting by touch (pointer capture is set, never run on a touch device),
 and screen-reader use.
+
+---
+
+## 9. `U6` annual wheel, recurrence bootstrap & holiday manager — interpretations and verification (2026-12-01)
+
+Built in `src/shared/engine/recurrence.ts`, `src/server/routes/api.ts`
+(`POST /api/planning-items/bootstrap/preview` and `POST /api/planning-items/bootstrap/apply`),
+and `src/client/annual/` (`AnnualWheelSvg.tsx`, `SwimlaneView.tsx`, `AnnualToolbar.tsx`,
+`RemindersBanner.tsx`, `PeriodPanel.tsx`, `BootstrapPanel.tsx`, `HolidayPanel.tsx`,
+`annualView.ts`, `wheelGeometry.ts`), wired into `src/client/App.tsx` behind a header mode
+switcher alongside the `U5` operational timeline.
+
+The URL contract now recognises `/?view=annual&year=<YYYY>&layout=wheel|swimlane&area=<processArea>&stream=<stream>`.
+Omitting `view` keeps the `U5` operational timeline URL unchanged. Every click on a quarter,
+month, week heat wedge, planning period, or active reminder navigates into the `U5` timeline
+via its URL contract (`/?from=<ISO>&zoom=2w|6w|quarter`), and browser Back returns to the
+exact annual wheel state and filters.
+
+Unless marked as decided, each choice below is an inference, open to reversal.
+
+| # | Choice | Inferred from |
+|---|---|---|
+| L1 | The circular wheel arranges four concentric data tracks around the calendar ring (inside-out): HR & people (`hr`, `skills_day`), releases & freezes (`release`, `freeze_window`, `deploy_cadence`), ceremonies & impacting events (`impacting_event`, `team_ceremony`), plus an outer 52/53-week capacity heat ring. Overlapping spans in the same track automatically sub-lane. | Keeps every `PlanningStream` legible on a single 12-month circle without overlapping arcs. |
+| L2 | Annual capacity heat shades each week wedge by neutral capacity share (`capacity?granularity=week`) with no client-side floor colouring; red and amber markers come strictly from `/api/findings` (`K5`). | `Judgements in code` (`AGENTS.md`): the client never evaluates capacity floors itself. |
+| L3 | `recurrence_rule` expansion supports `ANNUAL:Q1..Q4`, `ANNUAL:<MON>[-<MON>]`, `FIRST_WEEKDAY:<MM>`, `MONTHLY:(FIRST|SECOND|THIRD|FOURTH|LAST)_(MON..SUN)`, `BIWEEKLY:<DOW>`, and `WEEKLY:<DOW>`, preserving reminder/deadline offsets from the source item and replacing embedded 4-digit year tokens in titles. Unrecognized rules are skipped and reported to the user rather than guessed. | Covers every recurring pattern in the workbook and seed data while failing visibly on freeform strings. |
+| L4 | Bootstrapping a year also generates missing Tuesday deploy slots continuing the rotating teams' order (`I10`), resyncing the rotation cursor after any manual mid-year team override rather than drifting out of sync. Repeating bootstrap for the same year is idempotent, and concurrent `POST /api/planning-items/bootstrap/apply` calls serialize on a `SELECT … FOR UPDATE` lock on the workspace row. | Prevents duplicate items or slots on double-clicks or parallel tabs. |
+| L5 | Editable country holiday calendars (`R3.3`) live in a drawer accessible from the Annual wheel toolbar (`Holidays`), identifying the selected calendar by `code` (never by row `id`) so a visitor's first write that forks a sandbox preserves selection across renumbered ids. | Same sandbox-fork invariant discovered in `U5` (PR #8 review). |
+| L6 | Calendar years passed into `t(...)` are formatted as strings (`String(year)`) so `Intl.NumberFormat` never inserts a thousands separator (`2,026`). | Caught during the headless Chromium check of the wheel SVG `aria-label`. |
+
+**Verified 2026-12-01:** unit tests for recurrence rule parsing, year bootstrap planning,
+deploy-slot rotation continuation and idempotency (`src/shared/engine/recurrence.test.ts`),
+annual route parsing/drill-down, wheel geometry, lane packing and week heat aggregation
+(`src/client/annual/annual.test.ts`), and i18n year/month/percent helpers
+(`src/client/i18n/i18n.test.ts`); Postgres integration test of preview, sandbox-forking apply,
+idempotency, canonical isolation and concurrent apply serialization
+(`src/server/api.integration.test.ts`); full typecheck, build, and headless Chromium run
+through the built server on a fresh seeded database with zero console errors (wheel 2026,
+Q3 drill-down + Back, swimlane 2026, July drill-down + Back, create period with sandbox fork
+and delete, bootstrap 2028 preview + apply, and adding a holiday entry in `DE`).
+**Not verified:** screen-reader traversal of the SVG wheel, touch interaction on narrow
+viewports, and printing the SVG wheel.
