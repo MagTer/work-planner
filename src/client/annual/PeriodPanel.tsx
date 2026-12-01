@@ -61,7 +61,7 @@ export function PeriodPanel(props: {
 
   const [title, setTitle] = useState(item?.title ?? '');
   const [stream, setStream] = useState<PlanningStream>(item?.stream ?? 'hr');
-  const [processArea, setProcessArea] = useState<ProcessArea | ''>(item?.processArea ?? 'HR');
+  const [processArea, setProcessArea] = useState<ProcessArea | ''>(item ? (item.processArea ?? '') : 'HR');
   const [startDate, setStartDate] = useState(item?.startDate ?? defaultDate);
   const [endDate, setEndDate] = useState(item?.endDate ?? defaultDate);
   const [reminderDate, setReminderDate] = useState(item?.reminderDate ?? '');

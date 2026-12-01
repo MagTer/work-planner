@@ -505,23 +505,26 @@ and `src/client/annual/` (`AnnualWheelSvg.tsx`, `SwimlaneView.tsx`, `AnnualToolb
 switcher alongside the `U5` operational timeline.
 
 The URL contract now recognises `/?view=annual&year=<YYYY>&layout=wheel|swimlane&area=<processArea>&stream=<stream>`.
-Omitting `view` keeps the `U5` operational timeline URL unchanged. Every click on a quarter,
-month, week heat wedge, planning period, or active reminder navigates into the `U5` timeline
-via its URL contract (`/?from=<ISO>&zoom=2w|6w|quarter`), and browser Back returns to the
-exact annual wheel state and filters.
+Omitting `view` keeps the `U5` operational timeline URL unchanged. Clicking a quarter, month,
+week heat wedge, or active reminder navigates directly into the `U5` timeline via its URL
+contract (`/?from=<ISO>&zoom=2w|6w|quarter`). Clicking a planning period in the wheel or
+swimlane opens `PeriodPanel` for editing; its *Open in operational timeline* button drills
+down to that period's start week. Browser Back/Forward returns cleanly between annual and
+timeline views with state and filters preserved.
 
 Unless marked as decided, each choice below is an inference, open to reversal.
 
 | # | Choice | Inferred from |
 |---|---|---|
-| L1 | The circular wheel arranges four concentric data tracks around the calendar ring (inside-out): HR & people (`hr`, `skills_day`), releases & freezes (`release`, `freeze_window`, `deploy_cadence`), ceremonies & impacting events (`impacting_event`, `team_ceremony`), plus an outer 52/53-week capacity heat ring. Overlapping spans in the same track automatically sub-lane. | Keeps every `PlanningStream` legible on a single 12-month circle without overlapping arcs. |
+| L1 | Inside-out from the hub, the circular wheel draws four planning rings (`ceremonies`: `demo`, `ceremony`; `freezes`: `freeze_window`; `releases`: `release`, `impacting_event`; `hr`: `hr`), an operations-calendar holiday band (`public_holiday`, `company_bridge`, `school_break`) between `ceremonies` and `freezes`, a 52/53-week capacity heat ring, and outer month (`Jan`–`Dec`) and quarter (`Q1`–`Q4`) navigation rings. Overlapping spans in the same planning ring automatically sub-lane. | Keeps all six `PlanningStream` values and operations holidays legible on one 12-month circle without overlapping arcs. |
 | L2 | Annual capacity heat shades each week wedge by neutral capacity share (`capacity?granularity=week`) with no client-side floor colouring; red and amber markers come strictly from `/api/findings` (`K5`). | `Judgements in code` (`AGENTS.md`): the client never evaluates capacity floors itself. |
-| L3 | `recurrence_rule` expansion supports `ANNUAL:Q1..Q4`, `ANNUAL:<MON>[-<MON>]`, `FIRST_WEEKDAY:<MM>`, `MONTHLY:(FIRST|SECOND|THIRD|FOURTH|LAST)_(MON..SUN)`, `BIWEEKLY:<DOW>`, and `WEEKLY:<DOW>`, preserving reminder/deadline offsets from the source item and replacing embedded 4-digit year tokens in titles. Unrecognized rules are skipped and reported to the user rather than guessed. | Covers every recurring pattern in the workbook and seed data while failing visibly on freeform strings. |
-| L4 | Bootstrapping a year also generates missing Tuesday deploy slots continuing the rotating teams' order (`I10`), resyncing the rotation cursor after any manual mid-year team override rather than drifting out of sync. Repeating bootstrap for the same year is idempotent, and concurrent `POST /api/planning-items/bootstrap/apply` calls serialize on a `SELECT … FOR UPDATE` lock on the workspace row. | Prevents duplicate items or slots on double-clicks or parallel tabs. |
-| L5 | Editable country holiday calendars (`R3.3`) live in a drawer accessible from the Annual wheel toolbar (`Holidays`), identifying the selected calendar by `code` (never by row `id`) so a visitor's first write that forks a sandbox preserves selection across renumbered ids. | Same sandbox-fork invariant discovered in `U5` (PR #8 review). |
+| L3 | `recurrence_rule` expansion supports `ANNUAL:Q1..Q4`, `ANNUAL:<MON>[-<MON>]`, `FIRST_WEEKDAY:<MM>`, `MONTHLY:(FIRST|SECOND|THIRD|FOURTH|LAST)_(MON..SUN)`, `BIWEEKLY:<DOW>`, and `WEEKLY:<DOW>`, preserving reminder/deadline offsets from the source item and shifting embedded 4-digit year tokens in titles by the year delta (so `2026–2027` becomes `2028–2029`). Unrecognized rules are skipped and reported to the user rather than guessed. | Covers the recurring rules used in the seed data and standard annual/monthly/biweekly/weekly cadences while failing visibly on freeform strings. |
+| L4 | Bootstrapping a year creates a Tuesday deploy slot only for ISO weeks that have no existing deploy slot on any weekday (so a week whose deploy was moved to Wednesday never gets a second slot). If a generated Tuesday falls on a closed day in the operations calendar (`public_holiday` or `company_bridge`), the slot is created as `no_deploy` with the holiday name(s) in `comment` rather than `deploy`, while still receiving a lead team and consuming a rotation turn (`I10`). Rotation starts from the trailing run of the latest rotating-team slot strictly before the target year's first Tuesday ISO week; within the target year, every existing slot consumes a turn (`I10`), and if an existing slot assigns a rotating team different from the running cursor (e.g. a manual shift or an imported partial year without prior-year history), the cursor re-anchors on that team as turn 1 of a fresh run (users can adjust any mid-turn anchor with the `U5` rotation editor). Repeating bootstrap for the same year is idempotent, and concurrent `POST /api/planning-items/bootstrap/apply` calls serialize on a `SELECT … FOR UPDATE` lock on the workspace row. | Prevents duplicate weekly slots, avoids scheduling production deploys on operations holidays, and prevents duplicate writes on double-clicks or parallel tabs. |
+| L5 | Editable country holiday calendars (`R3.3`) live in a drawer accessible from the Annual wheel toolbar (`Holidays`), supporting `public_holiday`, `company_bridge`, and `school_break` entries and identifying the selected calendar by `code` (never by row `id`) so a visitor's first write that forks a sandbox preserves selection across renumbered ids. | Same sandbox-fork invariant discovered in `U5` (PR #8 review). |
 | L6 | Calendar years passed into `t(...)` are formatted as strings (`String(year)`) so `Intl.NumberFormat` never inserts a thousands separator (`2,026`). | Caught during the headless Chromium check of the wheel SVG `aria-label`. |
 
 **Verified 2026-12-01:** unit tests for recurrence rule parsing, year bootstrap planning,
+week-level deduplication, operations-holiday `no_deploy` handling, multi-year title shifting,
 deploy-slot rotation continuation and idempotency (`src/shared/engine/recurrence.test.ts`),
 annual route parsing/drill-down, wheel geometry, lane packing and week heat aggregation
 (`src/client/annual/annual.test.ts`), and i18n year/month/percent helpers

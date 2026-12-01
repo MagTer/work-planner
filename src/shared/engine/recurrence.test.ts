@@ -246,4 +246,73 @@ describe('planYearBootstrap', () => {
     expect(plan.deploySlotsToCreate[2]).toMatchObject({ deployDate: '2027-01-26', leadTeamId: tB });
     expect(plan.deploySlotsToCreate[3]).toMatchObject({ deployDate: '2027-02-02', leadTeamId: tA });
   });
+
+  it('does not add a second Tuesday slot in a week whose deploy was moved to another weekday', () => {
+    const b = new WorkspaceBuilder();
+    const tA = b.team('t-alpha', { name: 'Alpha', rotationOrder: 1, participatesInDeployRotation: true });
+    const tB = b.team('t-beta', { name: 'Beta', rotationOrder: 2, participatesInDeployRotation: true });
+    // 2027-01-05 is Tuesday; deploy was moved to Wednesday 2027-01-06.
+    b.slot('2026-12-29', 'deploy', tA); // turn 1 of Alpha
+    b.slot('2027-01-06', 'deploy', tA); // Wednesday in W01 2027 -> turn 2 of Alpha
+
+    const plan = planYearBootstrap(b.build(), {
+      year: 2027,
+      includePlanningItems: false,
+      includeDeploySlots: true,
+      deploysPerTeam: 4,
+    });
+
+    expect(plan.skippedExisting.deploySlots).toBe(1);
+    expect(plan.deploySlotsToCreate).toHaveLength(51);
+    // No slot created on 2027-01-05!
+    expect(plan.deploySlotsToCreate.some((s) => s.deployDate === '2027-01-05')).toBe(false);
+    // W02 (2027-01-12) is turn 3 of Alpha, W03 (2027-01-19) is turn 4, W04 (2027-01-26) switches to Beta.
+    expect(plan.deploySlotsToCreate[0]).toMatchObject({ deployDate: '2027-01-12', leadTeamId: tA });
+    expect(plan.deploySlotsToCreate[1]).toMatchObject({ deployDate: '2027-01-19', leadTeamId: tA });
+    expect(plan.deploySlotsToCreate[2]).toMatchObject({ deployDate: '2027-01-26', leadTeamId: tB });
+  });
+
+  it('marks Tuesday operations-calendar holidays as no_deploy while still advancing rotation (I10)', () => {
+    const b = new WorkspaceBuilder();
+    b.calendar('SE', [['2028-12-26', '2028-12-26', 'Boxing Day', 'public_holiday'], ['2028-12-22', '2029-01-05', 'Winter break', 'school_break']]);
+    const tA = b.team('t-alpha', { name: 'Alpha', rotationOrder: 1, participatesInDeployRotation: true });
+    const tB = b.team('t-beta', { name: 'Beta', rotationOrder: 2, participatesInDeployRotation: true });
+    b.slot('2027-12-28', 'deploy', tA);
+
+    const plan = planYearBootstrap(b.build(), {
+      year: 2028,
+      includePlanningItems: false,
+      includeDeploySlots: true,
+      deploysPerTeam: 4,
+    });
+
+    const boxingDay = plan.deploySlotsToCreate.find((s) => s.deployDate === '2028-12-26');
+    expect(boxingDay).toBeDefined();
+    expect(boxingDay).toMatchObject({
+      deployDate: '2028-12-26',
+      status: 'no_deploy',
+      comment: 'Boxing Day',
+    });
+    expect([tA, tB]).toContain(boxingDay!.leadTeamId);
+  });
+
+  it('shifts multi-year title ranges by delta instead of collapsing both years', () => {
+    const b = new WorkspaceBuilder();
+    b.item('hr', 'Plan 2026–2027', '2026-12-01', '2027-01-29', {
+      processArea: 'HR',
+      recurrenceRule: 'ANNUAL:DEC-JAN',
+    });
+
+    const plan = planYearBootstrap(b.build(), {
+      year: 2028,
+      includePlanningItems: true,
+      includeDeploySlots: false,
+      deploysPerTeam: 4,
+    });
+
+    expect(plan.planningItemsToCreate).toHaveLength(1);
+    expect(plan.planningItemsToCreate[0]!.title).toBe('Plan 2028–2029');
+    expect(plan.planningItemsToCreate[0]!.startDate).toBe('2028-12-01');
+    expect(plan.planningItemsToCreate[0]!.endDate).toBe('2029-01-31');
+  });
 });

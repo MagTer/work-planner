@@ -18,8 +18,8 @@ import type {
   CreatePlanningItemInput,
   PlanningItem,
 } from '../types.js';
-import type { EngineWorkspace } from './availability.js';
-import { addDays, dayOfWeek, daysBetween } from './dates.js';
+import { CapacityIndex, type EngineWorkspace } from './availability.js';
+import { addDays, dayOfWeek, daysBetween, isoWeekStart } from './dates.js';
 import { DEFAULT_DEPLOYS_PER_TEAM, rotationTeams } from './rotation.js';
 
 export const SHORT_MONTH_NAMES = [
@@ -329,8 +329,10 @@ function formatOccurrenceTitle(
     const base = cleanDisplayBaseTitle(templateTitle);
     return `${base} \u2014 ${SHORT_MONTH_NAMES[month - 1]} ${year}`;
   }
-  if (YEAR_TOKEN_RE.test(templateTitle)) {
-    return templateTitle.replace(YEAR_TOKEN_GLOBAL_RE, String(year));
+  const firstYear = YEAR_TOKEN_RE.exec(templateTitle);
+  if (firstYear) {
+    const delta = year - Number(firstYear[0]);
+    return templateTitle.replace(YEAR_TOKEN_GLOBAL_RE, (m) => String(Number(m) + delta));
   }
   return templateTitle;
 }
@@ -491,17 +493,29 @@ export function planYearBootstrap(
 
   if (input.includeDeploySlots) {
     const tuesdays = listTuesdaysInYear(year);
-    const existingByDate = new Map(workspace.deploySlots.map((s) => [s.deployDate, s]));
+    const opsIndex = new CapacityIndex(workspace);
+    const existingByWeek = new Map<string, typeof workspace.deploySlots>();
+    for (const slot of workspace.deploySlots) {
+      const weekKey = isoWeekStart(slot.deployDate);
+      const list = existingByWeek.get(weekKey) ?? [];
+      list.push(slot);
+      existingByWeek.set(weekKey, list);
+    }
+    for (const list of existingByWeek.values()) {
+      list.sort((a, b) => a.deployDate.localeCompare(b.deployDate));
+    }
+
     const rotating = rotationTeams(workspace.teams);
     const rotIndexById = new Map(rotating.map((t, i) => [t.id, i]));
 
-    // Determine starting rotation state from the latest slot strictly before `year`.
+    // Determine starting rotation state from the latest slot strictly before the first ISO week
+    // that contains a Tuesday of `year`, so boundary weeks moved off Tuesday are not double-counted.
     let teamIdx = 0;
     let turnCount = 0; // 0..deploysPerTeam-1 already used by `rotating[teamIdx]`
+    const firstWeekStart = tuesdays.length > 0 ? isoWeekStart(tuesdays[0]!) : isoOf(year, 1, 1);
     if (rotating.length > 0) {
-      const jan1 = isoOf(year, 1, 1);
       const prior = [...workspace.deploySlots]
-        .filter((s) => s.deployDate < jan1)
+        .filter((s) => isoWeekStart(s.deployDate) < firstWeekStart)
         .sort((a, b) => a.deployDate.localeCompare(b.deployDate));
       let lastIdx = -1;
       for (let i = prior.length - 1; i >= 0; i--) {
@@ -518,7 +532,6 @@ export function planYearBootstrap(
         for (let i = lastIdx; i >= 0 && prior[i]!.leadTeamId === lastTeamId; i--) {
           run++;
         }
-        // Advance past any slots between `lastIdx` and `jan1` (if unassigned) + the run itself.
         const used = ((run - 1) % deploysPerTeam) + 1;
         const trailingUnassigned = prior.length - 1 - lastIdx;
         const totalStep = idx * deploysPerTeam + used + trailingUnassigned;
@@ -529,45 +542,53 @@ export function planYearBootstrap(
       }
     }
 
+    const advanceCursor = (existingLeadTeamId?: string | null) => {
+      if (rotating.length === 0) return;
+      const existingIdx = existingLeadTeamId ? rotIndexById.get(existingLeadTeamId) : undefined;
+      // Inference (L4 in docs/planning/WORK-PLANNER-DESIGN.md): when an existing in-year slot
+      // names a rotating team other than the running cursor, treat it as turn 1 of a fresh run
+      // for that team so later generated slots follow the override or partial-year import.
+      if (existingIdx !== undefined && existingIdx !== teamIdx) {
+        teamIdx = existingIdx;
+        turnCount = 1;
+      } else {
+        turnCount++;
+      }
+      if (turnCount >= deploysPerTeam) {
+        turnCount = 0;
+        teamIdx = (teamIdx + 1) % rotating.length;
+      }
+    };
+
     for (const date of tuesdays) {
-      const existing = existingByDate.get(date);
-      if (existing) {
+      const weekSlots = existingByWeek.get(isoWeekStart(date));
+      if (weekSlots && weekSlots.length > 0) {
+        // Week already has at least one deploy slot (including slots moved off Tuesday).
+        // Do not add a second Tuesday slot; advance once per existing slot (I10).
         skippedDeploys++;
-        // Every weekly slot consumes a rotation turn (operator decision I10). If an existing
-        // slot names a rotating team different from the running cursor (a manual mid-year
-        // rotation shift), resync the cursor to that team so later missing weeks follow it.
-        if (rotating.length > 0) {
-          const existingIdx = existing.leadTeamId ? rotIndexById.get(existing.leadTeamId) : undefined;
-          if (existingIdx !== undefined && existingIdx !== teamIdx) {
-            teamIdx = existingIdx;
-            turnCount = 1;
-          } else {
-            turnCount++;
-          }
-          if (turnCount >= deploysPerTeam) {
-            turnCount = 0;
-            teamIdx = (teamIdx + 1) % rotating.length;
-          }
+        for (const existing of weekSlots) {
+          advanceCursor(existing.leadTeamId);
         }
         continue;
       }
 
       const leadTeamId = rotating.length > 0 ? rotating[teamIdx]!.id : null;
+      const opsDay = opsIndex.operationsDay(date);
+      const isHolidayClosed = !opsDay.isOperationalWorkday;
+      const holidayComment = isHolidayClosed
+        ? opsDay.holidays.filter((h) => h.kind !== 'school_break').map((h) => h.name).join(', ') || null
+        : null;
+
       deploySlotsToCreate.push({
         deployDate: date,
-        status: 'deploy',
+        status: isHolidayClosed ? 'no_deploy' : 'deploy',
         leadTeamId,
         leadPersonId: null,
-        comment: null,
+        comment: holidayComment,
       });
 
-      if (rotating.length > 0) {
-        turnCount++;
-        if (turnCount >= deploysPerTeam) {
-          turnCount = 0;
-          teamIdx = (teamIdx + 1) % rotating.length;
-        }
-      }
+      // Every weekly slot consumes a rotation turn, shipping or not (I10).
+      advanceCursor();
     }
   }
 
