@@ -230,7 +230,6 @@ export const en = {
   'annual.ring.releases': 'Releases & impacting events',
   'annual.ring.freezes': 'Freeze windows & holidays',
   'annual.ring.ceremonies': 'Demos & ceremonies',
-  'annual.ring.capacity': 'Capacity & warnings',
 
   'annual.swimlane.capacity': 'Capacity heat & warnings',
   'annual.swimlane.hr': 'HR cycles',
@@ -242,10 +241,10 @@ export const en = {
   'annual.swimlane.empty': 'No items in {year}',
   'annual.swimlane.manageHolidays': 'Edit calendars',
 
+  'annual.hub.itemsOne': '1 period',
   'annual.hub.items': '{count} periods',
   'annual.hub.warnings': '{count} warnings',
   'annual.hub.reminders': '{count} active reminders',
-  'annual.hub.clickHint': 'Click any segment, month or quarter',
 
   'annual.legend.title': 'Annual wheel rings',
   'annual.legend.capacity': 'Weekly availability share (red/amber dots = engine warnings)',
@@ -268,7 +267,6 @@ export const en = {
   'annual.inspector.deadline': 'Deadline {date}',
   'annual.inspector.owner': 'Owner: {role}',
   'annual.inspector.recurrence': 'Recurrence: {rule}',
-  'annual.inspector.openNow': 'Open in timeline',
 
   'annual.reminders.title': 'Active reminders & approaching deadlines',
   'annual.reminders.openTimeline': 'Open in timeline',

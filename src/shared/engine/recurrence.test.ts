@@ -315,4 +315,28 @@ describe('planYearBootstrap', () => {
     expect(plan.planningItemsToCreate[0]!.startDate).toBe('2028-12-01');
     expect(plan.planningItemsToCreate[0]!.endDate).toBe('2029-01-31');
   });
+
+  it('shifts title years relative to the template start year even when the title names the next year', () => {
+    const b = new WorkspaceBuilder();
+    b.item('hr', 'Budget planning 2027', '2026-10-01', '2026-12-31', {
+      processArea: 'HR',
+      recurrenceRule: 'ANNUAL:Q4',
+    });
+
+    const plan2027 = planYearBootstrap(b.build(), {
+      year: 2027,
+      includePlanningItems: true,
+      includeDeploySlots: false,
+      deploysPerTeam: 4,
+    });
+    expect(plan2027.planningItemsToCreate[0]!.title).toBe('Budget planning 2028');
+
+    const plan2028 = planYearBootstrap(b.build(), {
+      year: 2028,
+      includePlanningItems: true,
+      includeDeploySlots: false,
+      deploysPerTeam: 4,
+    });
+    expect(plan2028.planningItemsToCreate[0]!.title).toBe('Budget planning 2029');
+  });
 });

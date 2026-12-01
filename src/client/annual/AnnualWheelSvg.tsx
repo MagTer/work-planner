@@ -546,7 +546,7 @@ export function AnnualWheelSvg(props: {
             {year}
           </text>
           <text x={CX} y={CY + 4} textAnchor="middle" className="fill-slate-600 text-[11px]">
-            {t('annual.hub.items', { count: visibleItemCount })}
+            {visibleItemCount === 1 ? t('annual.hub.itemsOne') : t('annual.hub.items', { count: visibleItemCount })}
           </text>
           <text
             x={CX}

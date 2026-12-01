@@ -321,6 +321,7 @@ function cleanDisplayBaseTitle(title: string): string {
 
 function formatOccurrenceTitle(
   templateTitle: string,
+  templateStartYear: number,
   rule: ParsedRecurrenceRule,
   year: number,
   month?: number,
@@ -329,9 +330,8 @@ function formatOccurrenceTitle(
     const base = cleanDisplayBaseTitle(templateTitle);
     return `${base} \u2014 ${SHORT_MONTH_NAMES[month - 1]} ${year}`;
   }
-  const firstYear = YEAR_TOKEN_RE.exec(templateTitle);
-  if (firstYear) {
-    const delta = year - Number(firstYear[0]);
+  if (YEAR_TOKEN_RE.test(templateTitle)) {
+    const delta = year - templateStartYear;
     return templateTitle.replace(YEAR_TOKEN_GLOBAL_RE, (m) => String(Number(m) + delta));
   }
   return templateTitle;
@@ -379,9 +379,12 @@ function listTuesdaysInYear(year: number): string[] {
  *   starting in `year` counts as already present; for `monthly_nth_weekday`, any existing item
  *   in that series starting in the same `YYYY-MM` counts (so moved-earlier December demos are
  *   not duplicated); for `weekly`/`biweekly`, exact `startDate` matches count.
- * - Deploy slot bootstrap creates every missing Tuesday in `year` with `status: 'deploy'` and
- *   continues the team rotation from the latest existing slot before `year` (counting every
- *   weekly slot per operator decision I10).
+ * - Deploy slot bootstrap creates one Tuesday slot only for ISO weeks in `year` that have no
+ *   existing deploy slot on any weekday (so weeks moved off Tuesday are not duplicated). Tuesdays
+ *   falling on closed operations-calendar days (`public_holiday` or `company_bridge`) receive
+ *   `status: 'no_deploy'` with the closing holiday name(s) in `comment`. Rotation continues from
+ *   the trailing run before the first Tuesday ISO week (every slot consumes a turn per I10; an
+ *   existing in-year slot for a different rotating team re-anchors as turn 1 per L4).
  */
 export function planYearBootstrap(
   workspace: EngineWorkspace,
@@ -473,7 +476,7 @@ export function planYearBootstrap(
         planningItemsToCreate.push({
           stream: template.stream,
           processArea: template.processArea,
-          title: formatOccurrenceTitle(template.title, rule, year, occ.month),
+          title: formatOccurrenceTitle(template.title, Number(template.startDate.slice(0, 4)), rule, year, occ.month),
           startDate,
           endDate,
           reminderDate,

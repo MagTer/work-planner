@@ -87,7 +87,10 @@ export function PeriodPanel(props: {
     setNotes(item?.notes ?? '');
     setConfirmDelete(false);
     setValidationError(null);
-  }, [item?.id, isNew, defaultDate]);
+    // Intentionally keyed on item identity & create mode so navigating years in the
+    // background never wipes unsaved edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item?.id, isNew]);
 
   const previewYear = defaultYear + 1;
   const recurrencePreview = useMemo(() => {
