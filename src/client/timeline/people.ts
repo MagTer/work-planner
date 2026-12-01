@@ -1,8 +1,16 @@
-import type { CapacityIndex, Finding, HolidayCalendar, Person, Team } from '../../shared/index.js';
+import type {
+  AbsenceStatus,
+  CapacityIndex,
+  Finding,
+  HolidayCalendar,
+  Person,
+  Team,
+} from '../../shared/index.js';
 import type { PeopleFilter } from './view.js';
 
-// Which people rows the timeline shows, and in what order. Nothing here judges whether a plan is
-// wrong: "collisions only" selects the people the engine's own findings point at.
+// Which people and role rows the timeline shows, in what order, and how consecutive daily
+// absences coalesce into bars. Nothing here judges whether capacity is enough (work-planner:ADR-003):
+// "collisions only" and breached-role visibility read the engine's own findings.
 
 /** The team a person is listed under: the heaviest membership, ties to the earlier one. */
 export function primaryTeamId(person: Pick<Person, 'teams'>): string | null {
@@ -98,4 +106,120 @@ export function filterOptions(people: readonly Person[], calendars: readonly Hol
     managers: sorted(active.flatMap((p) => (p.managerName ? [p.managerName] : []))),
     countries: sorted(calendars.filter((c) => usedCalendars.has(c.id)).map((c) => c.code)),
   };
+}
+
+/**
+ * Splits workspace roles into primary (always shown) and secondary (collapsed behind
+ * "+ Show N other roles" unless expanded). Primary roles are those with a configured
+ * roleCapacityRule floor, those implicated by an engine role_floor_breach finding in range,
+ * or the role currently selected in the toolbar filter (work-planner:VISUAL-REFRESH-D2).
+ */
+export function partitionRoles(
+  roles: readonly string[],
+  floorRoles: ReadonlySet<string>,
+  findings: readonly Finding[],
+  selectedRole: string | null,
+): { primary: string[]; secondary: string[] } {
+  const breached = new Set<string>();
+  for (const f of findings) {
+    if (f.rule === 'role_floor_breach') breached.add(f.details.role);
+  }
+  const sortRole = (a: string, b: string) =>
+    Number(floorRoles.has(b)) - Number(floorRoles.has(a)) || a.localeCompare(b);
+
+  const unique = [...new Set(roles)].sort(sortRole);
+  const primary: string[] = [];
+  const secondary: string[] = [];
+  for (const role of unique) {
+    if (floorRoles.has(role) || breached.has(role) || role === selectedRole) {
+      primary.push(role);
+    } else {
+      secondary.push(role);
+    }
+  }
+  return { primary, secondary };
+}
+
+export interface TeamPeopleGroup {
+  /** Stable non-UUID key (team name or '__cross_team__') so collapse state survives sandbox forks (ADR-002). */
+  key: string;
+  team: Team | null;
+  people: Person[];
+}
+
+export const CROSS_TEAM_KEY = '__cross_team__';
+
+/**
+ * Groups already-ordered people under their primary team in display order, placing people
+ * without a known team at the end under Cross-team.
+ */
+export function groupPeopleByTeam(
+  people: readonly Person[],
+  teams: readonly Team[],
+): TeamPeopleGroup[] {
+  const teamsById = new Map(teams.map((tm) => [tm.id, tm]));
+  const byKey = new Map<string, TeamPeopleGroup>();
+  const crossTeam: Person[] = [];
+
+  for (const person of people) {
+    const primaryId = primaryTeamId(person);
+    const team = primaryId ? (teamsById.get(primaryId) ?? null) : null;
+    if (!team) {
+      crossTeam.push(person);
+      continue;
+    }
+    const existing = byKey.get(team.name);
+    if (existing) {
+      existing.people.push(person);
+    } else {
+      byKey.set(team.name, { key: team.name, team, people: [person] });
+    }
+  }
+
+  const groups = [...byKey.values()];
+  if (crossTeam.length > 0) {
+    groups.push({ key: CROSS_TEAM_KEY, team: null, people: crossTeam });
+  }
+  return groups;
+}
+
+export interface AbsenceRun {
+  startCol: number;
+  span: number;
+  status: AbsenceStatus;
+  clippedStart: boolean;
+  clippedEnd: boolean;
+}
+
+/**
+ * Coalesces consecutive days sharing the same dominant AbsenceStatus into continuous horizontal
+ * bar spans, marking clippedStart/clippedEnd when the same status continues just outside the view.
+ */
+export function coalesceAbsenceRuns(
+  days: readonly string[],
+  statusAt: (date: string) => AbsenceStatus | null,
+  edges?: { beforeFirst?: AbsenceStatus | null; afterLast?: AbsenceStatus | null },
+): AbsenceRun[] {
+  const runs: AbsenceRun[] = [];
+  let i = 0;
+  while (i < days.length) {
+    const status = statusAt(days[i]!);
+    if (!status) {
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < days.length && statusAt(days[j]!) === status) {
+      j += 1;
+    }
+    runs.push({
+      startCol: i,
+      span: j - i,
+      status,
+      clippedStart: i === 0 && edges?.beforeFirst === status,
+      clippedEnd: j === days.length && edges?.afterLast === status,
+    });
+    i = j;
+  }
+  return runs;
 }

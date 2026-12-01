@@ -8,7 +8,16 @@ import {
 } from '../../shared/index.js';
 import { packLanes } from './lanes.js';
 import { personAvatarClass, personInitials, shareStyle, worstSeverity } from './styles.js';
-import { filterPeople, implicatedPeople, orderPeople, primaryTeamId } from './people.js';
+import {
+  CROSS_TEAM_KEY,
+  coalesceAbsenceRuns,
+  filterPeople,
+  groupPeopleByTeam,
+  implicatedPeople,
+  orderPeople,
+  partitionRoles,
+  primaryTeamId,
+} from './people.js';
 import {
   EMPTY_FILTER,
   dayIndex,
@@ -204,5 +213,79 @@ describe('hybrid timeline style tokens (work-planner:VISUAL-REFRESH-U1)', () => 
     expect(worstSeverity([])).toBeNull();
     expect(worstSeverity(['info', 'warning'])).toBe('warning');
     expect(worstSeverity(['warning', 'error', 'info'])).toBe('error');
+  });
+});
+
+describe('hybrid timeline grouping, role visibility and absence coalescing (work-planner:VISUAL-REFRESH-U2)', () => {
+  it('partitions floor roles, breached roles and selected filter role into primary and hides the rest', () => {
+    const roles = ['PO', 'Developer', 'UX', 'Infra', 'Support', 'BA'];
+    const floors = new Set(['Developer', 'Infra', 'Support']);
+    const breachFinding: Finding = {
+      id: 'f-ux',
+      severity: 'warning',
+      date: '2026-12-08',
+      rule: 'role_floor_breach',
+      details: {
+        role: 'UX',
+        floor: 1,
+        floorKind: 'weekday',
+        availability: { role: 'UX', total: 1, confirmed: 0, worstCase: 0 },
+      },
+    };
+
+    expect(partitionRoles(roles, floors, [], null)).toEqual({
+      primary: ['Developer', 'Infra', 'Support'],
+      secondary: ['BA', 'PO', 'UX'],
+    });
+
+    expect(partitionRoles(roles, floors, [breachFinding], 'PO')).toEqual({
+      primary: ['Developer', 'Infra', 'Support', 'PO', 'UX'],
+      secondary: ['BA'],
+    });
+  });
+
+  it('groups ordered people by primary team using stable team-name keys and Cross-team last', () => {
+    const teams: Team[] = [
+      { id: uuid(10), workspaceId: uuid(0), name: 'Platform', shortCode: 'PL', color: '#2563eb', participatesInDeployRotation: true, rotationOrder: 1, minDevsOnDeploy: 1 },
+      { id: uuid(11), workspaceId: uuid(0), name: 'Checkout', shortCode: 'CH', color: '#059669', participatesInDeployRotation: true, rotationOrder: 2, minDevsOnDeploy: 1 },
+    ];
+    const mk = (n: number, name: string, teamId: string | null): Person => ({
+      id: uuid(n),
+      workspaceId: uuid(0),
+      displayName: name,
+      role: 'Developer',
+      managerName: null,
+      calendarId: uuid(90),
+      active: true,
+      teams: teamId ? [{ teamId, weight: 1 }] : [],
+    });
+    const ordered = orderPeople([mk(1, 'Oskar', uuid(10)), mk(2, 'Karin', null), mk(3, 'Erik', uuid(11)), mk(4, 'Alva', uuid(10))], teams);
+    const groups = groupPeopleByTeam(ordered, teams);
+    expect(groups.map((g) => [g.key, g.people.map((p) => p.displayName)])).toEqual([
+      ['Platform', ['Alva', 'Oskar']],
+      ['Checkout', ['Erik']],
+      [CROSS_TEAM_KEY, ['Karin']],
+    ]);
+  });
+
+  it('coalesces consecutive identical absences into continuous spans and marks clipped view edges', () => {
+    const days = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05'];
+    const map = new Map<string, 'confirmed' | 'preliminary'>([
+      ['2026-11-30', 'confirmed'],
+      ['2026-12-01', 'confirmed'],
+      ['2026-12-02', 'confirmed'],
+      ['2026-12-03', 'preliminary'],
+      ['2026-12-05', 'confirmed'],
+      ['2026-12-06', 'confirmed'],
+    ]);
+    const runs = coalesceAbsenceRuns(days, (d) => map.get(d) ?? null, {
+      beforeFirst: map.get('2026-11-30') ?? null,
+      afterLast: map.get('2026-12-06') ?? null,
+    });
+    expect(runs).toEqual([
+      { startCol: 0, span: 2, status: 'confirmed', clippedStart: true, clippedEnd: false },
+      { startCol: 2, span: 1, status: 'preliminary', clippedStart: false, clippedEnd: false },
+      { startCol: 4, span: 1, status: 'confirmed', clippedStart: false, clippedEnd: true },
+    ]);
   });
 });

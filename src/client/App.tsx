@@ -568,6 +568,7 @@ export function App() {
                 capacity={capacity.data}
                 evaluation={timelineFindings.data}
                 people={shownPeople}
+                selectedRole={route.timeline.filter.role}
                 paintTool={paintTool}
                 busy={writer.busy}
                 onPaint={onPaint}
