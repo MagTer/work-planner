@@ -257,7 +257,12 @@ export function DeployPanel(props: {
               max={52}
               className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm"
               value={rotPerTeam}
-              onChange={(e) => setRotPerTeam(Math.max(1, Math.min(52, Number(e.target.value) || 1)))}
+              onChange={(e) => {
+                const perTeam = Math.max(1, Math.min(52, Number(e.target.value) || 1));
+                setRotPerTeam(perTeam);
+                // The server refuses a position past the turn length; keep the pair valid.
+                setRotPosition((p) => Math.min(p, perTeam));
+              }}
             />
           </label>
         </div>
