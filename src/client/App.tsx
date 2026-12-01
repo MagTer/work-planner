@@ -485,7 +485,7 @@ export function App() {
           options={options}
           shown={shownPeople.length}
           total={ordered.length}
-          findings={timelineFindings.data?.findings ?? []}
+          findings={timelineFindings.isError ? undefined : timelineFindings.data?.findings}
           paintTool={paintTool}
           onPaintTool={setPaintTool}
           onOpenFindings={() => setPanel({ kind: 'findings', date: null })}

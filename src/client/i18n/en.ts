@@ -66,7 +66,6 @@ export const en = {
   'band.hr': 'HR',
   'band.people': 'People / absences',
 
-
   'row.holidays': 'Public holidays ({code})',
   'row.holidaysMissing': 'Holidays: calendar {code} not found',
   'row.deploys': 'Deploys',

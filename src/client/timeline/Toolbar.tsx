@@ -19,7 +19,7 @@ export function Toolbar(props: {
   options: { roles: string[]; managers: string[]; countries: string[] };
   shown: number;
   total: number;
-  findings: readonly Finding[];
+  findings: readonly Finding[] | undefined;
   paintTool: PaintTool;
   onPaintTool: (tool: PaintTool) => void;
   onOpenFindings: () => void;
@@ -62,7 +62,7 @@ export function Toolbar(props: {
     };
   }, []);
 
-  const topSeverity = worstSeverity(props.findings.map((item) => item.severity));
+  const topSeverity = props.findings ? worstSeverity(props.findings.map((item) => item.severity)) : null;
   const warningPillClass =
     topSeverity === 'error'
       ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
@@ -288,7 +288,7 @@ export function Toolbar(props: {
           className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold shadow-2xs transition-colors tabular-nums ${warningPillClass}`}
         >
           <span className={`inline-block h-2 w-2 rounded-full ${warningDotClass}`} aria-hidden="true" />
-          {t('row.warningsCount', { count: props.findings.length })}
+          {props.findings ? t('row.warningsCount', { count: props.findings.length }) : t('row.warnings')}
         </button>
 
         <div ref={paintRef} className="relative flex items-center gap-1">
