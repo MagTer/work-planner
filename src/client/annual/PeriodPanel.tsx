@@ -42,7 +42,7 @@ const RECURRENCE_PRESETS: ReadonlyArray<{ rule: string; labelKey: MessageKey }> 
 ];
 
 const inputClass =
-  'mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900';
+  'mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 shadow-2xs focus:border-slate-400 focus:outline-none';
 
 export function PeriodPanel(props: {
   /** Null when creating a brand new period/ceremony. */
@@ -180,7 +180,7 @@ export function PeriodPanel(props: {
       {!isNew && item && (
         <button
           type="button"
-          className="w-full rounded border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100"
+          className="w-full rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 transition-colors hover:bg-sky-100"
           onClick={() => props.onDrillDown(item)}
         >
           {t('periodPanel.openTimeline')}
@@ -189,12 +189,12 @@ export function PeriodPanel(props: {
 
       <form className="space-y-3" onSubmit={(e) => void handleSubmit(e)}>
         {validationError && (
-          <p role="alert" className="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-800">
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
             {validationError}
           </p>
         )}
 
-        <label className="block text-xs text-slate-600">
+        <label className="block text-xs font-medium text-slate-600">
           {t('periodPanel.title')}
           <input
             type="text"
@@ -206,8 +206,8 @@ export function PeriodPanel(props: {
           />
         </label>
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="block text-xs text-slate-600">
+        <div className="grid grid-cols-2 gap-2.5">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.stream')}
             <select
               className={inputClass}
@@ -221,7 +221,7 @@ export function PeriodPanel(props: {
               ))}
             </select>
           </label>
-          <label className="block text-xs text-slate-600">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.processArea')}
             <select
               className={inputClass}
@@ -238,13 +238,13 @@ export function PeriodPanel(props: {
           </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="block text-xs text-slate-600">
+        <div className="grid grid-cols-2 gap-2.5">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.startDate')}
             <input
               type="date"
               required
-              className={inputClass}
+              className={`${inputClass} tabular-nums`}
               value={startDate}
               onChange={(e) => {
                 setStartDate(e.target.value);
@@ -252,50 +252,51 @@ export function PeriodPanel(props: {
               }}
             />
           </label>
-          <label className="block text-xs text-slate-600">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.endDate')}
             <input
               type="date"
               required
               min={startDate}
-              className={inputClass}
+              className={`${inputClass} tabular-nums`}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
             />
           </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="block text-xs text-slate-600">
+        <div className="grid grid-cols-2 gap-2.5">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.reminderDate')}
             <input
               type="date"
-              className={inputClass}
+              className={`${inputClass} tabular-nums`}
               value={reminderDate}
               onChange={(e) => setReminderDate(e.target.value)}
             />
           </label>
-          <label className="block text-xs text-slate-600">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.deadlineDate')}
             <input
               type="date"
-              className={inputClass}
+              className={`${inputClass} tabular-nums`}
               value={deadlineDate}
               onChange={(e) => setDeadlineDate(e.target.value)}
             />
           </label>
         </div>
 
-        <label className="flex items-center gap-2 text-xs text-slate-700">
+        <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
           <input
             type="checkbox"
+            className="accent-slate-900"
             checked={isTentative}
             onChange={(e) => setIsTentative(e.target.checked)}
           />
           {t('periodPanel.isTentative')}
         </label>
 
-        <label className="block text-xs text-slate-600">
+        <label className="block text-xs font-medium text-slate-600">
           {t('periodPanel.ownerRole')}
           <input
             type="text"
@@ -313,8 +314,8 @@ export function PeriodPanel(props: {
           </datalist>
         </label>
 
-        <div className="space-y-1.5 rounded border border-slate-200 bg-slate-50 p-2">
-          <label className="block text-xs text-slate-600">
+        <div className="space-y-2 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.recurrencePreset')}
             <select
               className={inputClass}
@@ -336,17 +337,17 @@ export function PeriodPanel(props: {
               )}
             </select>
           </label>
-          <label className="block text-xs text-slate-600">
+          <label className="block text-xs font-medium text-slate-600">
             {t('periodPanel.recurrenceRule')}
             <input
               type="text"
               maxLength={160}
-              className={`${inputClass} font-mono text-xs`}
+              className={`${inputClass} font-mono`}
               value={recurrenceRule}
               onChange={(e) => setRecurrenceRule(e.target.value)}
             />
           </label>
-          <p className="text-[11px] text-slate-500">{t('periodPanel.recurrenceHint')}</p>
+          <p className="text-[11px] leading-snug text-slate-500">{t('periodPanel.recurrenceHint')}</p>
           {recurrencePreview && (
             <p
               className={`text-[11px] ${
@@ -369,7 +370,7 @@ export function PeriodPanel(props: {
           )}
         </div>
 
-        <label className="block text-xs text-slate-600">
+        <label className="block text-xs font-medium text-slate-600">
           {t('periodPanel.notes')}
           <textarea
             rows={3}
@@ -384,7 +385,7 @@ export function PeriodPanel(props: {
           <button
             type="submit"
             disabled={writer.busy}
-            className="rounded bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+            className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:opacity-50"
           >
             {isNew ? t('periodPanel.create') : t('periodPanel.save')}
           </button>
@@ -396,14 +397,14 @@ export function PeriodPanel(props: {
                   <button
                     type="button"
                     disabled={writer.busy}
-                    className="rounded bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                    className="rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs hover:bg-red-700 disabled:opacity-50"
                     onClick={() => void handleDelete()}
                   >
                     {t('periodPanel.deleteConfirm')}
                   </button>
                   <button
                     type="button"
-                    className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
                     onClick={() => setConfirmDelete(false)}
                   >
                     {t('periodPanel.deleteCancel')}
@@ -413,7 +414,7 @@ export function PeriodPanel(props: {
                 <button
                   type="button"
                   disabled={writer.busy}
-                  className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+                  className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
                   onClick={() => setConfirmDelete(true)}
                 >
                   {t('periodPanel.delete')}

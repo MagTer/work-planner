@@ -15,8 +15,8 @@ import { describeError, fetchLeadCandidates, previewRotation, type Writer } from
 import { describeFinding, type NameLookup } from '../i18n/findings.js';
 import { formatDate, t, type MessageKey } from '../i18n/index.js';
 import { DEPLOY_KEY } from '../timeline/Timeline.js';
+import { SEVERITY_PILL_CLASS, personAvatarClass, personInitials } from '../timeline/styles.js';
 import { resolveRotationTeam } from './rotationTeam.js';
-import { SEVERITY_CLASS } from '../timeline/styles.js';
 
 const COVERAGE_KEY: Record<LeadAvailability, MessageKey> = {
   available: 'deployPanel.coverage.available',
@@ -24,10 +24,18 @@ const COVERAGE_KEY: Record<LeadAvailability, MessageKey> = {
   unavailable: 'deployPanel.coverage.unavailable',
 };
 const COVERAGE_CLASS: Record<LeadAvailability, string> = {
-  available: 'bg-emerald-100 text-emerald-800',
-  limited: 'bg-amber-100 text-amber-900',
-  unavailable: 'bg-red-100 text-red-800',
+  available: 'bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200',
+  limited: 'bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-300',
+  unavailable: 'bg-red-50 text-red-800 ring-1 ring-inset ring-red-200',
 };
+
+const fieldClass =
+  'mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 shadow-2xs focus:border-slate-400 focus:outline-none';
+const sectionTitle = 'text-[11px] font-semibold tracking-wider text-slate-500 uppercase';
+const secondaryBtn =
+  'rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-50';
+const primaryBtn =
+  'rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:opacity-50';
 
 export function DeployPanel(props: {
   deployDate: string;
@@ -85,11 +93,11 @@ export function DeployPanel(props: {
       title={t('deployPanel.title', { date: formatDate(slot.deployDate), week: isoWeekLabel(slot.deployDate) })}
       onClose={props.onClose}
     >
-      <div className="grid grid-cols-2 gap-3">
-        <label className="text-xs text-slate-600">
+      <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3">
+        <label className="text-xs font-medium text-slate-600">
           {t('deployPanel.status')}
           <select
-            className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm"
+            className={fieldClass}
             value={slot.status}
             disabled={writer.busy}
             onChange={(e) => void patch({ status: e.target.value as DeployStatus })}
@@ -101,10 +109,10 @@ export function DeployPanel(props: {
             ))}
           </select>
         </label>
-        <label className="text-xs text-slate-600">
+        <label className="text-xs font-medium text-slate-600">
           {t('deployPanel.leadTeam')}
           <select
-            className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm"
+            className={fieldClass}
             value={slot.leadTeamId ?? ''}
             disabled={writer.busy}
             onChange={(e) => void patch({ leadTeamId: e.target.value || null })}
@@ -119,14 +127,13 @@ export function DeployPanel(props: {
         </label>
       </div>
 
-      <section>
-        <h3 className="text-xs font-semibold text-slate-700 uppercase">{t('deployPanel.lead')}</h3>
-        <div className="mt-1 flex items-center justify-between text-sm">
-          <span>{slot.leadPersonId ? (props.names.person(slot.leadPersonId) ?? t('cell.unknown')) : t('deployPanel.noLead')}</span>
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className={sectionTitle}>{t('deployPanel.lead')}</h3>
           {slot.leadPersonId && (
             <button
               type="button"
-              className="rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50 disabled:opacity-50"
+              className={secondaryBtn}
               disabled={writer.busy}
               onClick={() => void patch({ leadPersonId: null })}
             >
@@ -134,27 +141,38 @@ export function DeployPanel(props: {
             </button>
           )}
         </div>
-        {!slot.leadTeamId && <p className="mt-2 text-xs text-slate-500">{t('deployPanel.needsTeam')}</p>}
+        <div className="rounded-xl border border-slate-200/90 bg-white px-3 py-2 text-xs font-medium text-slate-800">
+          {slot.leadPersonId ? (props.names.person(slot.leadPersonId) ?? t('cell.unknown')) : t('deployPanel.noLead')}
+        </div>
+        {!slot.leadTeamId && <p className="text-xs text-slate-500">{t('deployPanel.needsTeam')}</p>}
         {candidates.isError && (
-          <p className="mt-2 text-xs text-red-700">
+          <p className="text-xs text-red-700">
             {t('app.loadFailed', { what: t('app.what.candidates'), error: describeError(candidates.error) })}
           </p>
         )}
         {candidates.data && (
           <>
-            <p className="mt-2 text-xs text-slate-500">{t('deployPanel.candidates', { team: leadTeam?.name ?? t('cell.unknown') })}</p>
+            <p className="text-xs text-slate-500">
+              {t('deployPanel.candidates', { team: leadTeam?.name ?? t('cell.unknown') })}
+            </p>
             {candidates.data.candidates.length === 0 && (
-              <p className="mt-1 text-xs text-slate-500">{t('deployPanel.noCandidates')}</p>
+              <p className="text-xs text-slate-500">{t('deployPanel.noCandidates')}</p>
             )}
-            <ol className="mt-1 divide-y divide-slate-100 rounded border border-slate-200">
+            <ol className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200/90 bg-white">
               {candidates.data.candidates.map((c) => (
-                <li key={c.personId} className="flex items-center gap-2 px-2 py-1 text-sm">
-                  <span className="w-5 text-right text-xs text-slate-400">{c.rank}</span>
+                <li key={c.personId} className="flex items-center gap-2.5 px-3 py-2 text-xs">
+                  <span className="w-4 text-right text-[11px] text-slate-400 tabular-nums">{c.rank}</span>
+                  <span
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ring-1 ${personAvatarClass(c.displayName)}`}
+                    aria-hidden="true"
+                  >
+                    {personInitials(c.displayName)}
+                  </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">
-                      {c.displayName} <span className="text-xs text-slate-500">{c.role}</span>
+                    <span className="block truncate font-medium text-slate-900">
+                      {c.displayName} <span className="font-normal text-slate-500">{c.role}</span>
                     </span>
-                    <span className="block text-[11px] text-slate-500">
+                    <span className="block text-[11px] text-slate-500 tabular-nums">
                       {t('deployPanel.candidateWeek', {
                         confirmed: c.week.confirmedDays,
                         worstCase: c.week.worstCaseDays,
@@ -162,7 +180,7 @@ export function DeployPanel(props: {
                       })}
                     </span>
                   </span>
-                  <span className={`rounded px-1.5 py-0.5 text-[11px] ${COVERAGE_CLASS[c.coverage.status]}`}>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${COVERAGE_CLASS[c.coverage.status]}`}>
                     {t(COVERAGE_KEY[c.coverage.status])}
                   </span>
                   {slot.leadPersonId === c.personId ? (
@@ -170,7 +188,7 @@ export function DeployPanel(props: {
                   ) : (
                     <button
                       type="button"
-                      className="rounded bg-slate-800 px-2 py-0.5 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
+                      className={primaryBtn}
                       disabled={writer.busy}
                       onClick={() => void patch({ leadPersonId: c.personId })}
                     >
@@ -184,11 +202,11 @@ export function DeployPanel(props: {
         )}
       </section>
 
-      <section>
-        <label className="text-xs text-slate-600">
+      <section className="space-y-1.5">
+        <label className="block text-xs font-medium text-slate-600">
           {t('deployPanel.comment')}
           <textarea
-            className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm"
+            className={fieldClass}
             rows={2}
             maxLength={400}
             value={comment}
@@ -197,7 +215,7 @@ export function DeployPanel(props: {
         </label>
         <button
           type="button"
-          className="mt-1 rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50 disabled:opacity-50"
+          className={secondaryBtn}
           disabled={writer.busy || comment === (slot.comment ?? '')}
           onClick={() => void patch({ comment: comment.trim() === '' ? null : comment })}
         >
@@ -205,29 +223,34 @@ export function DeployPanel(props: {
         </button>
       </section>
 
-      <section>
-        <h3 className="text-xs font-semibold text-slate-700 uppercase">{t('deployPanel.findings')}</h3>
+      <section className="space-y-2">
+        <h3 className={sectionTitle}>{t('deployPanel.findings')}</h3>
         {slotFindings.length === 0 ? (
-          <p className="mt-1 text-xs text-slate-500">{t('deployPanel.noFindings')}</p>
+          <p className="text-xs text-slate-500">{t('deployPanel.noFindings')}</p>
         ) : (
-          <ul className="mt-1 space-y-1">
+          <ul className="space-y-1.5">
             {slotFindings.map((f) => (
-              <li key={f.id} className="flex gap-2 text-sm">
-                <span className={`h-fit rounded px-1 text-[10px] ${SEVERITY_CLASS[f.severity]}`}>{t(`severity.${f.severity}`)}</span>
-                <span>{describeFinding(f, props.names)}</span>
+              <li
+                key={f.id}
+                className="flex items-start gap-2 rounded-xl border border-slate-200/90 bg-slate-50/60 p-2.5 text-xs text-slate-800"
+              >
+                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${SEVERITY_PILL_CLASS[f.severity]}`}>
+                  {t(`severity.${f.severity}`)}
+                </span>
+                <span className="leading-relaxed">{describeFinding(f, props.names)}</span>
               </li>
             ))}
           </ul>
         )}
       </section>
 
-      <section className="rounded border border-slate-200 p-2">
-        <h3 className="text-xs font-semibold text-slate-700 uppercase">{t('deployPanel.rotation')}</h3>
-        <div className="mt-1 grid grid-cols-3 gap-2">
-          <label className="col-span-3 text-xs text-slate-600">
+      <section className="space-y-2.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3">
+        <h3 className={sectionTitle}>{t('deployPanel.rotation')}</h3>
+        <div className="grid grid-cols-3 gap-2">
+          <label className="col-span-3 text-xs font-medium text-slate-600">
             {t('deployPanel.rotationTeam')}
             <select
-              className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm"
+              className={fieldClass}
               value={rotTeam}
               onChange={(e) => setRotTeamName(rotation.find((tm) => tm.id === e.target.value)?.name ?? null)}
             >
@@ -238,24 +261,24 @@ export function DeployPanel(props: {
               ))}
             </select>
           </label>
-          <label className="col-span-2 text-xs text-slate-600">
+          <label className="col-span-2 text-xs font-medium text-slate-600">
             {t('deployPanel.rotationPosition')}
             <input
               type="number"
               min={1}
               max={rotPerTeam}
-              className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm"
+              className={`${fieldClass} tabular-nums`}
               value={rotPosition}
               onChange={(e) => setRotPosition(Math.max(1, Math.min(rotPerTeam, Number(e.target.value) || 1)))}
             />
           </label>
-          <label className="text-xs text-slate-600">
+          <label className="text-xs font-medium text-slate-600">
             {t('deployPanel.rotationPerTeam')}
             <input
               type="number"
               min={1}
               max={52}
-              className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm"
+              className={`${fieldClass} tabular-nums`}
               value={rotPerTeam}
               onChange={(e) => {
                 const perTeam = Math.max(1, Math.min(52, Number(e.target.value) || 1));
@@ -266,14 +289,19 @@ export function DeployPanel(props: {
             />
           </label>
         </div>
-        <div className="mt-2 flex gap-2">
+        <div className="flex gap-2">
           <button
             type="button"
-            className="rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50 disabled:opacity-50"
+            className={secondaryBtn}
             disabled={!rotTeam || writer.busy}
             onClick={() => {
               setPreviewError(null);
-              previewRotation({ anchorSlotId: slot.id, teamId: rotTeam, position: rotPosition, deploysPerTeam: rotPerTeam })
+              previewRotation({
+                anchorSlotId: slot.id,
+                teamId: rotTeam,
+                position: rotPosition,
+                deploysPerTeam: rotPerTeam,
+              })
                 .then(setPreview)
                 .catch((err: unknown) => setPreviewError(describeError(err)));
             }}
@@ -283,14 +311,19 @@ export function DeployPanel(props: {
           {preview && changed.length > 0 && (
             <button
               type="button"
-              className="rounded bg-slate-800 px-2 py-0.5 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
+              className={primaryBtn}
               disabled={writer.busy}
               onClick={() =>
                 void writer
                   .write({
                     method: 'POST',
                     url: '/api/deploy-slots/rotation/apply',
-                    body: { anchorSlotId: slot.id, teamId: rotTeam, position: rotPosition, deploysPerTeam: rotPerTeam },
+                    body: {
+                      anchorSlotId: slot.id,
+                      teamId: rotTeam,
+                      position: rotPosition,
+                      deploysPerTeam: rotPerTeam,
+                    },
                   })
                   .then(() => setPreview(null))
                   .catch(() => undefined)
@@ -300,10 +333,10 @@ export function DeployPanel(props: {
             </button>
           )}
         </div>
-        {previewError && <p className="mt-1 text-xs text-red-700">{previewError}</p>}
-        {preview && changed.length === 0 && <p className="mt-1 text-xs text-slate-500">{t('deployPanel.noChanges')}</p>}
+        {previewError && <p className="text-xs text-red-700">{previewError}</p>}
+        {preview && changed.length === 0 && <p className="text-xs text-slate-500">{t('deployPanel.noChanges')}</p>}
         {changed.length > 0 && (
-          <ul className="mt-1 max-h-48 overflow-auto text-xs text-slate-700">
+          <ul className="max-h-48 space-y-1 overflow-auto rounded-lg border border-slate-200 bg-white p-2 text-xs text-slate-700 tabular-nums">
             {changed.map((a) => (
               <li key={a.slotId}>
                 {t('deployPanel.rotationRow', {
@@ -324,14 +357,18 @@ export function DeployPanel(props: {
 
 export function PanelFrame(props: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <aside className="flex h-full w-[380px] shrink-0 flex-col border-l border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2">
-        <h2 className="text-sm font-semibold text-slate-900">{props.title}</h2>
-        <button type="button" className="text-xs text-slate-500 hover:text-slate-900" onClick={props.onClose}>
+    <aside className="z-30 flex h-full w-[400px] shrink-0 flex-col border-l border-slate-200/90 bg-white shadow-xl">
+      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
+        <h2 className="text-sm font-semibold tracking-tight text-slate-900">{props.title}</h2>
+        <button
+          type="button"
+          className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+          onClick={props.onClose}
+        >
           {t('deployPanel.close')}
         </button>
       </div>
-      <div className="flex-1 space-y-4 overflow-auto px-4 py-3">{props.children}</div>
+      <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">{props.children}</div>
     </aside>
   );
 }

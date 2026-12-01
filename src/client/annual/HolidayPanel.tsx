@@ -17,13 +17,13 @@ const KIND_KEY: Record<HolidayKind, MessageKey> = {
 };
 
 const KIND_BADGE: Record<HolidayKind, string> = {
-  public_holiday: 'bg-red-100 text-red-800',
-  company_bridge: 'bg-orange-100 text-orange-800',
-  school_break: 'bg-sky-100 text-sky-800',
+  public_holiday: 'bg-rose-50 text-rose-800 ring-1 ring-inset ring-rose-200',
+  company_bridge: 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200',
+  school_break: 'bg-sky-50 text-sky-800 ring-1 ring-inset ring-sky-200',
 };
 
 const inputClass =
-  'mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900';
+  'mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 shadow-2xs focus:border-slate-400 focus:outline-none';
 
 export function HolidayPanel(props: {
   calendars: readonly HolidayCalendar[];
@@ -55,8 +55,8 @@ export function HolidayPanel(props: {
   } | null>(null);
   const [entryName, setEntryName] = useState('');
   const [entryKind, setEntryKind] = useState<HolidayKind>('public_holiday');
-  const [entryStart, setEntryStart] = useState(`${props.year}-01-01`);
-  const [entryEnd, setEntryEnd] = useState(`${props.year}-01-01`);
+  const [entryStart, setEntryStart] = useState(`${String(props.year)}-01-01`);
+  const [entryEnd, setEntryEnd] = useState(`${String(props.year)}-01-01`);
   const [entryError, setEntryError] = useState<string | null>(null);
 
   const activeCalendar =
@@ -92,8 +92,8 @@ export function HolidayPanel(props: {
     setEditingTarget(null);
     setEntryName('');
     setEntryKind('public_holiday');
-    setEntryStart(`${props.year}-01-01`);
-    setEntryEnd(`${props.year}-01-01`);
+    setEntryStart(`${String(props.year)}-01-01`);
+    setEntryEnd(`${String(props.year)}-01-01`);
     setEntryError(null);
   };
 
@@ -198,10 +198,12 @@ export function HolidayPanel(props: {
     <PanelFrame title={t('holidayPanel.title')} onClose={props.onClose}>
       <section>
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-slate-700 uppercase">{t('holidayPanel.calendars')}</h3>
+          <h3 className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+            {t('holidayPanel.calendars')}
+          </h3>
           <button
             type="button"
-            className="text-xs text-sky-700 underline hover:text-sky-900"
+            className="text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
             onClick={() => setShowNewCal((v) => !v)}
           >
             {t('holidayPanel.addCalendar')}
@@ -214,10 +216,10 @@ export function HolidayPanel(props: {
               key={c.code}
               type="button"
               aria-pressed={activeCalendar?.code === c.code}
-              className={`rounded border px-2 py-0.5 text-xs font-medium ${
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                 activeCalendar?.code === c.code
-                  ? 'border-slate-800 bg-slate-800 text-white'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
               onClick={() => {
                 setActiveCode(c.code);
@@ -231,7 +233,7 @@ export function HolidayPanel(props: {
 
         {showNewCal && (
           <form
-            className="mt-2 space-y-2 rounded border border-slate-200 bg-slate-50 p-2"
+            className="mt-2.5 space-y-2.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3"
             onSubmit={(e) => void handleCreateCalendar(e)}
           >
             {calError && (
@@ -240,7 +242,7 @@ export function HolidayPanel(props: {
               </p>
             )}
             <div className="grid grid-cols-3 gap-2">
-              <label className="text-xs text-slate-600">
+              <label className="text-xs font-medium text-slate-600">
                 {t('holidayPanel.code')}
                 <input
                   type="text"
@@ -250,7 +252,7 @@ export function HolidayPanel(props: {
                   onChange={(e) => setNewCalCode(e.target.value)}
                 />
               </label>
-              <label className="col-span-2 text-xs text-slate-600">
+              <label className="col-span-2 text-xs font-medium text-slate-600">
                 {t('holidayPanel.calendarName')}
                 <input
                   type="text"
@@ -264,7 +266,7 @@ export function HolidayPanel(props: {
             <button
               type="submit"
               disabled={props.writer.busy}
-              className="rounded bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-2xs hover:bg-slate-800 disabled:opacity-50"
             >
               {t('holidayPanel.createCalendar')}
             </button>
@@ -276,15 +278,15 @@ export function HolidayPanel(props: {
         <>
           <section className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-700 uppercase">
+              <h3 className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
                 {t('holidayPanel.entries', { name: activeCalendar.name })}
               </h3>
-              <div className="flex">
+              <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5">
                 <button
                   type="button"
                   aria-pressed={yearOnly}
-                  className={`rounded-l border border-slate-300 px-2 py-0.5 text-[11px] ${
-                    yearOnly ? 'bg-slate-800 text-white' : 'bg-white text-slate-700'
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums ${
+                    yearOnly ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                   onClick={() => setYearOnly(true)}
                 >
@@ -293,8 +295,8 @@ export function HolidayPanel(props: {
                 <button
                   type="button"
                   aria-pressed={!yearOnly}
-                  className={`rounded-r border border-l-0 border-slate-300 px-2 py-0.5 text-[11px] ${
-                    !yearOnly ? 'bg-slate-800 text-white' : 'bg-white text-slate-700'
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    !yearOnly ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                   onClick={() => setYearOnly(false)}
                 >
@@ -306,13 +308,13 @@ export function HolidayPanel(props: {
             {visibleEntries.length === 0 ? (
               <p className="text-xs text-slate-500">{t('holidayPanel.noEntries')}</p>
             ) : (
-              <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded border border-slate-200">
+              <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200/90 bg-white">
                 {visibleEntries.map((entry) => (
-                  <li key={entry.id} className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs">
+                  <li key={entry.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium text-slate-900">{entry.name}</div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        <span className={`rounded px-1 py-0.5 text-[10px] ${KIND_BADGE[entry.kind]}`}>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${KIND_BADGE[entry.kind]}`}>
                           {t(KIND_KEY[entry.kind])}
                         </span>
                         <span>
@@ -329,7 +331,7 @@ export function HolidayPanel(props: {
                       <button
                         type="button"
                         disabled={props.writer.busy}
-                        className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
+                        className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                         onClick={() => startEdit(entry)}
                       >
                         {t('holidayPanel.edit')}
@@ -337,7 +339,7 @@ export function HolidayPanel(props: {
                       <button
                         type="button"
                         disabled={props.writer.busy}
-                        className="rounded border border-red-200 px-1.5 py-0.5 text-[11px] text-red-700 hover:bg-red-50"
+                        className="rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50"
                         onClick={() => void handleDeleteEntry(entry.id)}
                       >
                         {t('holidayPanel.delete')}
@@ -350,10 +352,10 @@ export function HolidayPanel(props: {
           </section>
 
           <form
-            className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2.5"
+            className="space-y-2.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5"
             onSubmit={(e) => void handleSaveEntry(e)}
           >
-            <h4 className="text-xs font-semibold text-slate-700">
+            <h4 className="text-xs font-semibold text-slate-800">
               {editingEntry ? t('holidayPanel.editEntry') : t('holidayPanel.addEntry')}
             </h4>
             {entryError && (
@@ -361,7 +363,7 @@ export function HolidayPanel(props: {
                 {entryError}
               </p>
             )}
-            <label className="block text-xs text-slate-600">
+            <label className="block text-xs font-medium text-slate-600">
               {t('holidayPanel.entryName')}
               <input
                 type="text"
@@ -372,7 +374,7 @@ export function HolidayPanel(props: {
                 onChange={(e) => setEntryName(e.target.value)}
               />
             </label>
-            <label className="block text-xs text-slate-600">
+            <label className="block text-xs font-medium text-slate-600">
               {t('holidayPanel.kind')}
               <select
                 className={inputClass}
@@ -386,13 +388,13 @@ export function HolidayPanel(props: {
                 ))}
               </select>
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block text-xs text-slate-600">
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block text-xs font-medium text-slate-600">
                 {t('holidayPanel.startDate')}
                 <input
                   type="date"
                   required
-                  className={inputClass}
+                  className={`${inputClass} tabular-nums`}
                   value={entryStart}
                   onChange={(e) => {
                     setEntryStart(e.target.value);
@@ -400,30 +402,30 @@ export function HolidayPanel(props: {
                   }}
                 />
               </label>
-              <label className="block text-xs text-slate-600">
+              <label className="block text-xs font-medium text-slate-600">
                 {t('holidayPanel.endDate')}
                 <input
                   type="date"
                   required
                   min={entryStart}
-                  className={inputClass}
+                  className={`${inputClass} tabular-nums`}
                   value={entryEnd}
                   onChange={(e) => setEntryEnd(e.target.value)}
                 />
               </label>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 pt-0.5">
               <button
                 type="submit"
                 disabled={props.writer.busy}
-                className="rounded bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-2xs hover:bg-slate-800 disabled:opacity-50"
               >
                 {editingEntry ? t('holidayPanel.saveEntry') : t('holidayPanel.createEntry')}
               </button>
               {editingEntry && (
                 <button
                   type="button"
-                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   onClick={resetEntryForm}
                 >
                   {t('holidayPanel.cancelEdit')}
