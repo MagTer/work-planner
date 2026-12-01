@@ -1,0 +1,121 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import {
+  workspaceSnapshotSchema,
+  type DailyCapacity,
+  type DeploySlot,
+  type Evaluation,
+  type LeadCandidate,
+  type RotationAssignment,
+  type WorkspaceSnapshot,
+} from '../shared/index.js';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<{ data: T; forked: boolean }> {
+  const response = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  });
+  const forked = response.headers.get('x-sandbox-forked') === 'true';
+  if (response.status === 204) return { data: undefined as T, forked };
+  const text = await response.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    // Not JSON: reported below with the status, never swallowed.
+  }
+  if (!response.ok) {
+    const message =
+      parsed && typeof parsed === 'object' && 'error' in parsed && typeof parsed.error === 'string'
+        ? parsed.error
+        : `${response.status} ${response.statusText}`;
+    throw new ApiError(response.status, message);
+  }
+  return { data: parsed as T, forked };
+}
+
+export async function fetchWorkspace(): Promise<WorkspaceSnapshot> {
+  // Parsed, so a drift between server and client contract fails here, loudly.
+  return workspaceSnapshotSchema.parse((await request<unknown>('GET', '/api/workspace')).data);
+}
+
+export interface CapacityResponse {
+  from: string;
+  to: string;
+  operationsCalendarCode: string;
+  operationsCalendarFound: boolean;
+  days: DailyCapacity[];
+}
+
+export async function fetchCapacity(from: string, to: string): Promise<CapacityResponse> {
+  const q = new URLSearchParams({ from, to, granularity: 'day' });
+  return (await request<CapacityResponse>('GET', `/api/capacity?${q}`)).data;
+}
+
+export async function fetchFindings(from: string, to: string, today: string): Promise<Evaluation> {
+  const q = new URLSearchParams({ from, to, today });
+  return (await request<Evaluation>('GET', `/api/findings?${q}`)).data;
+}
+
+export async function fetchLeadCandidates(slotId: string): Promise<{ slot: DeploySlot; candidates: LeadCandidate[] }> {
+  return (await request<{ slot: DeploySlot; candidates: LeadCandidate[] }>('GET', `/api/deploy-slots/${slotId}/lead-candidates`)).data;
+}
+
+export async function previewRotation(body: {
+  anchorSlotId: string;
+  teamId: string;
+  position: number;
+  deploysPerTeam: number;
+}): Promise<RotationAssignment[]> {
+  return (await request<{ assignments: RotationAssignment[] }>('POST', '/api/deploy-slots/rotation/preview', body)).data
+    .assignments;
+}
+
+export interface WriteRequest {
+  method: 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  url: string;
+  body?: unknown;
+}
+
+/**
+ * One write at a time, then every query refetched before the next may start. A visitor's first
+ * write forks a sandbox and every record gets a new id (src/server/sandbox.ts); a second write
+ * built from the old snapshot would name ids the sandbox does not have. So the UI refuses a new
+ * write while one is in flight (`busy`) instead of queueing it.
+ */
+export function useWrite() {
+  const queryClient = useQueryClient();
+  const [forkedNotice, setForkedNotice] = useState(false);
+  const mutation = useMutation({
+    mutationFn: async (req: WriteRequest) => {
+      const result = await request<unknown>(req.method, req.url, req.body);
+      if (result.forked) setForkedNotice(true);
+      await queryClient.invalidateQueries();
+      return result.data;
+    },
+  });
+  return {
+    write: (req: WriteRequest) => {
+      if (mutation.isPending) return Promise.reject(new ApiError(0, 'busy'));
+      return mutation.mutateAsync(req);
+    },
+    busy: mutation.isPending,
+    error: mutation.error,
+    clearError: mutation.reset,
+    forkedNotice,
+    dismissForkedNotice: () => setForkedNotice(false),
+  };
+}
+
+export type Writer = ReturnType<typeof useWrite>;
