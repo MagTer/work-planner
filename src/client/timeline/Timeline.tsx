@@ -484,8 +484,7 @@ export function Timeline(props: TimelineProps) {
       <Row
         label={
           <button type="button" className="text-left underline decoration-dotted" onClick={() => props.onOpenFindings(null)}>
-            {t('row.warnings')}
-            {evaluation ? ` (${evaluation.findings.length})` : ''}
+            {evaluation ? t('row.warningsCount', { count: evaluation.findings.length }) : t('row.warnings')}
           </button>
         }
         days={n}
@@ -547,7 +546,7 @@ export function Timeline(props: TimelineProps) {
                   : t('cell.noLeadTeam')
               }
             >
-              {dev && !narrow ? `${formatNumber(dev.confirmed)}${wide ? `/${formatNumber(dev.total)}` : ''}` : ''}
+              {dev && !narrow ? (wide ? t('cell.share', { confirmed: dev.confirmed, total: dev.total }) : formatNumber(dev.confirmed)) : ''}
             </div>
           );
         })}
@@ -578,7 +577,7 @@ export function Timeline(props: TimelineProps) {
                   style={{ gridColumn: i + 1, ...(r && r.total > 0 ? shareStyle(r.confirmed / r.total) : {}) }}
                   title={r ? t('cell.capacity', { confirmed: r.confirmed, worstCase: r.worstCase, total: r.total }) : ''}
                 >
-                  {r && !narrow ? `${formatNumber(r.confirmed)}${wide ? `/${formatNumber(r.total)}` : ''}` : ''}
+                  {r && !narrow ? (wide ? t('cell.share', { confirmed: r.confirmed, total: r.total }) : formatNumber(r.confirmed)) : ''}
                 </div>
               );
             })}
@@ -634,7 +633,7 @@ export function Timeline(props: TimelineProps) {
                 <span className="truncate font-medium text-slate-900">{p.displayName}</span>
                 <span className="shrink-0 text-[10px] text-slate-500">
                   {teamCodes.length > 0
-                    ? t('row.personMetaTeams', { role: p.role, code: cal?.code ?? t('cell.unknown'), teams: teamCodes.join('/') })
+                    ? t('row.personMetaTeams', { role: p.role, code: cal?.code ?? t('cell.unknown'), teams: teamCodes.join(t('cell.teamJoin')) })
                     : t('row.personMeta', { role: p.role, code: cal?.code ?? t('cell.unknown') })}
                 </span>
               </div>
