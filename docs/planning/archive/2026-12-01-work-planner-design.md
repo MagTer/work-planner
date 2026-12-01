@@ -563,7 +563,9 @@ Design choices recorded here (open to reversal unless noted):
 ## 11. `U8` lab cluster deployment & live verification (2026-12-01)
 
 Deployed as a lab-only PoC on `talos-lab-01` (`D1`, `D6`) through three commits on
-`MagTer/home-server` `main` (each carrying `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`):
+`MagTer/home-server` `main` (each authored before archival and therefore carrying the
+pre-archive trailer `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`, which points
+to this archived file):
 
 - `3edd9e9`: `clusters/base/work-planner/` (`postgres.yaml`, `app.yaml` pinning
   `ghcr.io/magter/work-planner:v0.1.0@sha256:8198498a688346450750efe616f9ad07e0f1d76eaa5964d97159974ecf5d3d66`,

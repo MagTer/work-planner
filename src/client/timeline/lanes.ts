@@ -2,7 +2,7 @@ import { daysBetween } from '../../shared/index.js';
 
 // Places dated spans on lanes so that two items on the same day never cover each other. The
 // workbook's INDEX/MATCH showed only the first item of a date and dropped the rest (F3 in
-// docs/planning/WORK-PLANNER-DESIGN.md); here every item in range gets a lane of its own.
+// docs/planning/archive/2026-12-01-work-planner-design.md); here every item in range gets a lane of its own.
 
 export interface Span {
   startDate: string;

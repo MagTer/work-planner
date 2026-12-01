@@ -1,6 +1,6 @@
 // Person, team and role availability per day — the computation that replaces the `Overview`
 // COUNTIFS rows of `Team Planning.xlsx` (work-planner:WORK-PLANNER-R3, work-planner:WORK-PLANNER-R4,
-// formulas in §4.3 of docs/planning/WORK-PLANNER-DESIGN.md).
+// formulas in §4.3 of docs/planning/archive/2026-12-01-work-planner-design.md).
 //
 // Each Excel defect this module exists to remove (§1 of the plan), and how:
 // - F2: there is no column ceiling; any date is computed from the records, never looked up.

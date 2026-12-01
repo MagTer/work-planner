@@ -1,7 +1,7 @@
 // `Team Planning.xlsx` → typed workspace records (work-planner:WORK-PLANNER-R6.1).
 //
 // The layout was read from the real workbook on 2026-11-30 (8 sheets; findings F1–F6 in
-// docs/planning/WORK-PLANNER-DESIGN.md). Columns are located by their header text where the
+// docs/planning/archive/2026-12-01-work-planner-design.md). Columns are located by their header text where the
 // sheet has headers, so an inserted column does not shift the import. Choices the workbook does
 // not settle are listed as interpretations in §7 of the plan.
 //

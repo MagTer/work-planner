@@ -36,7 +36,7 @@ export const DEADLINE_WARNING_DAYS = 7;
  * Innovation week and Roadmap fusion (R4.4); the model has no per-item impact flag, and every row
  * of the workbook's `Impacting Events` sheet is by its name an impacting event, so the whole
  * `impacting_event` and `release` streams count. Demos, HR items and ceremonies do not.
- * (Inferred, not decided: I4 in §6 of docs/planning/WORK-PLANNER-DESIGN.md.)
+ * (Inferred, not decided: I4 in §6 of docs/planning/archive/2026-12-01-work-planner-design.md.)
  */
 export const DEPLOY_IMPACTING_STREAMS: ReadonlySet<PlanningStream> = new Set([
   'impacting_event',
@@ -216,7 +216,7 @@ export function deployTeamLowCapacity(index: CapacityIndex, slot: DeploySlot): F
  * Role floors are judged on operational workdays and on any day with an active deploy. On a
  * deploy day the floor is the higher of the two configured minimums, since that day is a
  * weekday too — a deploy-day floor set lower than the weekday floor must not relax it.
- * (Inferred, not decided: I1–I3 in §6 of docs/planning/WORK-PLANNER-DESIGN.md.)
+ * (Inferred, not decided: I1–I3 in §6 of docs/planning/archive/2026-12-01-work-planner-design.md.)
  */
 export function roleFloorBreaches(
   index: CapacityIndex,

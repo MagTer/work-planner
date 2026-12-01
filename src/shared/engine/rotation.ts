@@ -2,7 +2,7 @@
 // consecutive weekly slots (default 4, `Deploy Schedule!C` in `Team Planning.xlsx`), then the
 // next team in `rotationOrder` takes over. Every slot uses up the turn, shipping or not: dev and
 // test deploys go out every week, so the lead responsibility rolls on even when nothing ships to
-// prod (operator, 2026-11-30, answering I10 in §6 of docs/planning/WORK-PLANNER-DESIGN.md; the
+// prod (operator, 2026-11-30, answering I10 in §6 of docs/planning/archive/2026-12-01-work-planner-design.md; the
 // real workbook counts turns the same way). An earlier version skipped no_deploy/freeze slots,
 // following the synthetic seed, and was wrong.
 //

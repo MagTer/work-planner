@@ -1590,7 +1590,7 @@ export function registerApiRoutes(
 
           // A lead who is not a member of the slot's new team is cleared rather than kept: the
           // lead-team change is the point of the request, and the ranker proposes a new lead
-          // (inferred, not decided: I9 in §6 of docs/planning/WORK-PLANNER-DESIGN.md).
+          // (inferred, not decided: I9 in §6 of docs/planning/archive/2026-12-01-work-planner-design.md).
           const planned = assignments
             .filter((a) => a.changed)
             .map((a) => {

@@ -26,17 +26,19 @@ multi-country holiday calendars, and `.xlsx` import/export).
     the sandbox workspace and the *unzipped* export for every name part from the workbook, and
     delete the copy afterwards. Split names on spaces *and* hyphens, and match in any case with a
     glued possessive allowed (`Bos`, `Exempel:s`, `Lars'`): a whole-word scan cannot see the leak
-    the anonymizer once had there. The anonymizer never hands out a synthetic name that shares a
-    part with a name in the upload, so a real name part found in anonymized output is a real leak
-    — except in team names (kept untouched per `work-planner:ADR-002`) and all-caps matches of
-    three letters or fewer, which the anonymizer reads as acronyms ("BO" next to the name "Bo").
-    Scan the unzipped export, not the ZIP bytes.
+    the anonymizer once had there. The 2026-11-30 leak-scan results are recorded in §7 of the
+    archived plan. The anonymizer never hands out a synthetic name that shares a part with a name
+    in the upload, so a real name part found in anonymized output is a real leak — except in team
+    names (kept untouched per `work-planner:ADR-002`) and all-caps matches of three letters or
+    fewer, which the anonymizer reads as acronyms ("BO" next to the name "Bo"). Scan the unzipped
+    export, not the ZIP bytes.
 - **Judgements in code (`work-planner:ADR-003`, `work-planner:ADR-004`):** Capacity, availability,
   rotation and collision warnings are computed deterministically in shared TypeScript
   (`src/shared/engine`) with unit tests, never guessed. Weekly deploy rotation and Deploy Lead
   coverage include `no_deploy` and `freeze` weeks (`work-planner:ADR-004`). Open non-binding
-  inferences from the initial build are documented in §6–§9 of the archived plan.
-- **Client invariants:**
+  inferences and design choices from the initial build are documented in §6–§10 of the archived
+  plan (`docs/planning/archive/2026-12-01-work-planner-design.md`), and source comments link there.
+- **Client & concurrency invariants:**
   - Every user-facing string goes through `t()` from `src/client/i18n/` and a key in `en.ts`;
     finding codes become words only in `src/client/i18n/findings.ts` and import warning codes in
     `src/client/i18n/importWarnings.ts`. Format calendar years as strings (`String(year)`) so
@@ -46,10 +48,15 @@ multi-country holiday calendars, and `.xlsx` import/export).
   - URL filters and drawer selections key on stable values (`team` name, calendar `code`), never
     database row ids: a visitor's first write forks a sandbox that renumbers every row id
     (`work-planner:ADR-002`).
-  - Mutations serialize through `useWrite()` on the client (refetching `workspace` before
-    invalidating dependent queries after a sandbox-forking write), and multi-row server writes
-    lock `workspaces` (`FOR NO KEY UPDATE`) before `deploy_slots` (`ORDER BY id FOR UPDATE`) so
-    concurrent requests never deadlock.
+  - Client mutations serialize through `useWrite()` (refetching `workspace` before invalidating
+    dependent queries after a sandbox-forking write).
+  - Server-side concurrent write locks in PostgreSQL: `POST /api/absences/paint` locks the target
+    `people` row (`FOR UPDATE`); `POST /api/deploy-slots/rotation/apply` locks workspace
+    `deploy_slots` (`ORDER BY id FOR UPDATE`); `POST /api/planning-items/bootstrap/apply` locks
+    `workspaces` (`FOR NO KEY UPDATE`) then `deploy_slots` (`ORDER BY id FOR UPDATE`); and
+    `.xlsx` import commit locks `workspaces` (`FOR UPDATE`). Any new multi-row write touching
+    `deploy_slots` must lock them in `ORDER BY id` order to avoid deadlocks with rotation and
+    bootstrap.
 - **Verification:** `npm ci --ignore-scripts`, `npm run typecheck`, `npm test`, `npm run build`,
   `npm run test:e2e`, and `docker build -t work-planner:ci .` (what `.github/workflows/ci.yml`
   runs).
@@ -61,4 +68,7 @@ multi-country holiday calendars, and `.xlsx` import/export).
     `TEST_DATABASE_URL=postgres://work_planner:work_planner@127.0.0.1:55432/work_planner_test REQUIRE_DB_TESTS=1 npm test`.
 - **Cluster deployment (`home-server`):** Kubernetes manifests, Talos storage, SOPS secrets and
   the `workplanner.ternstrom.net` route live in `MagTer/home-server` (lab-only PoC per
-  `work-planner:ADR-001`; `clusters/prod/` and `terraform/prod/` stay untouched).
+  `work-planner:ADR-001`; `clusters/prod/` and `terraform/prod/` stay untouched). Historical
+  `work-planner:WORK-PLANNER-U8` commits in `MagTer/home-server` (`3edd9e9`, `5073243`, `6c50957`)
+  carry the pre-archive trailer `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`, which
+  now lives at `docs/planning/archive/2026-12-01-work-planner-design.md`.

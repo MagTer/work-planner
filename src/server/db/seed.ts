@@ -652,7 +652,7 @@ async function populateWorkspace(db: AppDatabase, workspaceId: string): Promise<
 
   // 6. Weekly Tuesday deploy slots: a 4-week rolling rotation across 5 teams. Every week uses up
   // the turn and carries a lead, shipping to prod or not — dev/test deploys go out every week
-  // (operator, 2026-11-30; I10 in §6 of docs/planning/WORK-PLANNER-DESIGN.md).
+  // (operator, 2026-11-30; I10 in §6 of docs/planning/archive/2026-12-01-work-planner-design.md).
   const rotatingTeamNames = SEED_TEAMS.filter((t) => t.participatesInDeployRotation)
     .sort((a, b) => (a.rotationOrder ?? 0) - (b.rotationOrder ?? 0))
     .map((t) => t.name);

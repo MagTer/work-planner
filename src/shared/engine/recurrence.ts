@@ -378,7 +378,7 @@ function listTuesdaysInYear(year: number): string[] {
  * Plans the new planning items and weekly Tuesday deploy slots needed to bootstrap `year`,
  * skipping anything already present in `year` so running it twice is a no-op.
  *
- * Choices (documented in §9 of docs/planning/WORK-PLANNER-DESIGN.md):
+ * Choices (documented in §9 of docs/planning/archive/2026-12-01-work-planner-design.md):
  * - Series grouping is by `(stream, canonicalRule, normalizeSeriesTitle(title))`, taking the
  *   chronologically latest existing item in the series as the template for duration and
  *   reminder/deadline offsets.
@@ -555,7 +555,7 @@ export function planYearBootstrap(
     const advanceCursor = (existingLeadTeamId?: string | null) => {
       if (rotating.length === 0) return;
       const existingIdx = existingLeadTeamId ? rotIndexById.get(existingLeadTeamId) : undefined;
-      // Inference (L4 in docs/planning/WORK-PLANNER-DESIGN.md): when an existing in-year slot
+      // Inference (L4 in docs/planning/archive/2026-12-01-work-planner-design.md): when an existing in-year slot
       // names a rotating team other than the running cursor, treat it as turn 1 of a fresh run
       // for that team so later generated slots follow the override or partial-year import.
       if (existingIdx !== undefined && existingIdx !== teamIdx) {
