@@ -158,7 +158,7 @@ export function App() {
               }`}
             >
               {session.mode === 'sandbox'
-                ? t('app.mode.sandbox', { expires: session.sandboxExpiresAt ? formatDate(session.sandboxExpiresAt.slice(0, 10)) : '?' })
+                ? t('app.mode.sandbox', { expires: session.sandboxExpiresAt ? formatDate(session.sandboxExpiresAt.slice(0, 10)) : t('cell.unknown') })
                 : t('app.mode.canonical')}
               {session.isAdmin ? ` · ${t('app.mode.admin')}` : ''}
             </span>

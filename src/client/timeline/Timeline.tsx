@@ -454,7 +454,7 @@ export function Timeline(props: TimelineProps) {
               } ${sev ? SEVERITY_RING[sev] : ''}`}
               style={{ gridColumn: i + 1, gridRow: 1 }}
             >
-              {narrow ? '' : (team?.shortCode ?? '–')}
+              {narrow ? '' : (team?.shortCode ?? t('cell.none'))}
               {wide && lead ? ` · ${initials(lead.displayName)}` : ''}
             </button>
           );
@@ -518,7 +518,7 @@ export function Timeline(props: TimelineProps) {
           const team = teamsById.get(s.slot.leadTeamId!);
           return {
             className: 'border-slate-400 bg-white text-slate-800',
-            text: team ? `${team.shortCode} · ${team.name}` : '–',
+            text: team ? t('cell.teamLabel', { code: team.shortCode, name: team.name }) : t('cell.none'),
             title: team?.name ?? '',
           };
         }}
@@ -601,7 +601,7 @@ export function Timeline(props: TimelineProps) {
         items={reminderMarks}
         render={(m) => ({
           className: m.kind === 'deadline' ? 'border-red-500 bg-red-100 text-red-900' : 'border-sky-500 bg-sky-100 text-sky-900',
-          text: m.kind === 'deadline' ? 'D' : 'R',
+          text: t(m.kind === 'deadline' ? 'cell.deadlineMark' : 'cell.reminderMark'),
           title: t(m.kind === 'deadline' ? 'cell.deadline' : 'cell.reminder', { title: m.item.title }),
         })}
       />
@@ -627,7 +627,7 @@ export function Timeline(props: TimelineProps) {
               <div className="flex w-full items-center gap-1 overflow-hidden">
                 <span className="truncate font-medium text-slate-900">{p.displayName}</span>
                 <span className="shrink-0 text-[10px] text-slate-500">
-                  {p.role} · {cal?.code ?? '?'}
+                  {p.role} · {cal?.code ?? t('cell.unknown')}
                   {teamCodes.length > 0 ? ` · ${teamCodes.join('/')}` : ''}
                 </span>
               </div>

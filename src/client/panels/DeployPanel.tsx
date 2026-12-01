@@ -78,7 +78,7 @@ export function DeployPanel(props: {
   );
   const leadTeam = slot.leadTeamId ? snapshot.teams.find((x) => x.id === slot.leadTeamId) : undefined;
   const changed = preview?.filter((a) => a.changed) ?? [];
-  const teamName = (id: string | null) => (id ? (props.names.team(id) ?? '?') : '–');
+  const teamName = (id: string | null) => (id ? (props.names.team(id) ?? t('cell.unknown')) : t('cell.none'));
 
   return (
     <PanelFrame
@@ -122,7 +122,7 @@ export function DeployPanel(props: {
       <section>
         <h3 className="text-xs font-semibold text-slate-700 uppercase">{t('deployPanel.lead')}</h3>
         <div className="mt-1 flex items-center justify-between text-sm">
-          <span>{slot.leadPersonId ? (props.names.person(slot.leadPersonId) ?? '?') : t('deployPanel.noLead')}</span>
+          <span>{slot.leadPersonId ? (props.names.person(slot.leadPersonId) ?? t('cell.unknown')) : t('deployPanel.noLead')}</span>
           {slot.leadPersonId && (
             <button
               type="button"
@@ -142,7 +142,7 @@ export function DeployPanel(props: {
         )}
         {candidates.data && (
           <>
-            <p className="mt-2 text-xs text-slate-500">{t('deployPanel.candidates', { team: leadTeam?.name ?? '?' })}</p>
+            <p className="mt-2 text-xs text-slate-500">{t('deployPanel.candidates', { team: leadTeam?.name ?? t('cell.unknown') })}</p>
             {candidates.data.candidates.length === 0 && (
               <p className="mt-1 text-xs text-slate-500">{t('deployPanel.noCandidates')}</p>
             )}
