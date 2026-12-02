@@ -6,12 +6,12 @@ multi-country holiday calendars, and `.xlsx` import/export).
 
 ## Start here
 
-- **Live PoC:** `https://workplanner.ternstrom.net` (`v0.1.0` on `home-server`'s `lab` cluster,
+- **Live PoC:** `https://workplanner.ternstrom.net` (`v0.2.0` on `home-server`'s `lab` cluster,
   `talos-lab-01`, lab-only PoC per `work-planner:ADR-001`).
-- **Decisions & archived plan:** Binding rules live in `docs/decisions/` (`work-planner:ADR-001`,
-  `work-planner:ADR-002`, `work-planner:ADR-003`, `work-planner:ADR-004`). The initial design,
-  measurements and open inferences are archived in
-  `docs/planning/archive/2026-12-01-work-planner-design.md` (closed 2026-12-01).
+- **Decisions & archived plans:** Binding rules live in `docs/decisions/` (`work-planner:ADR-001`..
+  `work-planner:ADR-005`). Closed designs, measurements and open inferences live in
+  `docs/planning/archive/2026-12-01-work-planner-design.md` (closed 2026-12-01) and
+  `docs/planning/archive/2026-12-02-visual-refresh-design.md` (closed 2026-12-02).
 - **Worktrees (`agent-config:ADR-014`):** `~/dev/work-planner` follows `origin/main` and takes no
   commits. Every change happens in `~/worktrees/work-planner-<name>`.
 - **Pull-request gate:** `main` is protected by `pr-gate` (`"review_path": "pr"`). Open a pull
@@ -44,7 +44,11 @@ multi-country holiday calendars, and `.xlsx` import/export).
     `src/client/i18n/importWarnings.ts`. Format calendar years as strings (`String(year)`) so
     `Intl.NumberFormat` never inserts a thousands separator.
   - The client never compares capacity against a floor itself — colour for "too low" comes only
-    from a finding (`work-planner:ADR-003`).
+    from a finding (`work-planner:ADR-003`). Neutral shading is quiet when healthy (`100 %`
+    availability renders pure white; partial absence tints cool slate proportional to `1 - share`),
+    capacity rows default to `roleCapacityRules` / filtered / breached roles behind `+ Show N other roles`,
+    and `@fontsource-variable/inter` is bundled locally (`assetsInlineLimit: 0`) with zero external
+    CDN calls (`work-planner:ADR-005`).
   - URL filters and drawer selections key on stable values (`team` name, calendar `code`), never
     database row ids: a visitor's first write forks a sandbox that renumbers every row id
     (`work-planner:ADR-002`).

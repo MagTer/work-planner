@@ -1,6 +1,6 @@
 ---
 key: VISUAL-REFRESH
-status: in-progress
+status: closed
 purpose: Redesign the Work Planner interface into a calm, modern, exception-first workspace across the operational timeline, annual wheel and side drawers, then ship v0.2.0 to the lab PoC.
 touches: [work-planner, home-server]
 signed: 2026-12-01
@@ -20,12 +20,13 @@ units_after:
   U4: [U3]
   U5: [U4]
 units_merged: []
-units_done: [U1, U2, U3]
+units_done: [U1, U2, U3, U4, U5]
 ---
 
 # VISUAL-REFRESH-DESIGN — Calm, exception-first UI redesign (`v0.2.0`)
 
-**Status:** **SIGNED 2026-12-01** by the operator (*"Alla A"* on `D1`..`D3`); the build (`U1`..`U5`) is authorised.
+**Status:** **CLOSED 2026-12-02** — all units (`U1`..`U5`) built, merged, released (`ghcr.io/magter/work-planner:v0.2.0@sha256:46ac8e2e418e510c706448780580fa1cd4926f7df6aa016ce70a70bc9d2830b8`), deployed (`MagTer/home-server` `328ac94`), and verified live on `lab` at `https://workplanner.ternstrom.net` (`/api/meta` reporting `v0.2.0`, `/health` returning `200`). Durable UI decisions promoted to `work-planner:ADR-005` and `AGENTS.md`.
+- Originally **SIGNED 2026-12-01** by the operator (*"Alla A"* on `D1`..`D3`).
 
 *Constraints read 2026-12-01 against every in-force ADR in `work-planner` (`work-planner:ADR-001`..`work-planner:ADR-004`) and `home-server` (`home-server:ADR-003`..`home-server:ADR-044`, `agent-config:ADR-011`, `agent-config:ADR-014`, `agent-config:ADR-015`):*
 - `work-planner:ADR-001`: deployment remains exclusively on the `lab` cluster (`talos-lab-01` at `workplanner.ternstrom.net`); `clusters/prod/` and `terraform/prod/` stay untouched.
@@ -108,3 +109,11 @@ Measured against the live `v0.1.0` build (`src/client/`) after closing `work-pla
 | **U3** | `work-planner` (`todo`) | `U2` | **Annual Wheel & Swimlane visual alignment + full Playwright E2E verification (`R5.1`, `D1`).** Refresh `AnnualWheelSvg.tsx`, `SwimlaneView.tsx`, `RemindersBanner.tsx`, and `wheelGeometry.ts` (`heatFill` inverted to absence share, neutral ring backgrounds, refined stream palette & resting `R → D` arcs, card framing); update and extend `annual.test.ts` and `e2e/work-planner.spec.ts` to verify the complete hybrid flow (`Årshjul` → header/toolbar warnings → `+ Show 8 other roles` toggle → `Paint absences` popover drag-paint & sandbox fork/reset → `.xlsx` import/export) with zero console/page errors. |
 | **U4** | `work-planner` (`chat`) | `U3` | **Cut and verify `v0.2.0` release (`release` skill).** Bump `package.json` to `0.2.0` via PR, verify `npm run typecheck`, `npm test` (with `REQUIRE_DB_TESTS=1`), `npm run build`, `npm run test:e2e` and `docker build`, tag `v0.2.0` on `origin/main`, watch `release.yml` to completion, and record `ghcr.io/magter/work-planner:v0.2.0@sha256:<digest>`. |
 | **U5** | `home-server` (`chat`) | `U4` | **Deploy `v0.2.0` on `talos-lab-01` (`work-planner:ADR-001`, `home-server:ADR-041`).** Commit own-app image bump in `MagTer/home-server` (`clusters/base/work-planner/app.yaml` pinned to `ghcr.io/magter/work-planner:v0.2.0@sha256:<digest>`, trailer `Plan: work-planner/docs/planning/VISUAL-REFRESH-DESIGN.md`, `clusters/prod/` untouched), push, verify Flux reconciliation on `lab`, and confirm `https://workplanner.ternstrom.net/api/meta` (`v0.2.0`) and `/health` (`200`). |
+
+---
+
+## 5. Closure & Release Evidence (2026-12-02)
+
+- **U1..U3 merged on `MagTer/work-planner`:** PR #13 (`4e307d2`), PR #14 (`5b69f58`), PR #15 (`9aed28e`), and manifest bump PR #16 (`e95f85e`).
+- **U4 (`v0.2.0` release):** Annotated tag `v0.2.0` pushed on `origin/main`; `.github/workflows/release.yml` run `46822139941` passed `verify` + `build-push` and published `ghcr.io/magter/work-planner:v0.2.0@sha256:46ac8e2e418e510c706448780580fa1cd4926f7df6aa016ce70a70bc9d2830b8`.
+- **U5 (`lab` rollout):** `MagTer/home-server` commit `328ac94` pinned `ghcr.io/magter/work-planner:v0.2.0@sha256:46ac8e2e418e510c706448780580fa1cd4926f7df6aa016ce70a70bc9d2830b8` in `clusters/base/work-planner/app.yaml` (`clusters/prod/` untouched per `work-planner:ADR-001`). Flux reconciled on `talos-lab-01`; `GET https://workplanner.ternstrom.net/api/meta` returned `{"name":"work-planner","version":"0.2.0"}` and `GET https://workplanner.ternstrom.net/health` returned `200 {"status":"ok","db":"ok"}`.
