@@ -177,7 +177,7 @@ export function packYearSpans<T extends YearSpan>(
     .sort(
       (a, b) =>
         a.item.startDate.localeCompare(b.item.startDate) ||
-        a.item.endDate.localeCompare(a.item.endDate) ||
+        b.item.endDate.localeCompare(a.item.endDate) ||
         a.i - b.i,
     );
 

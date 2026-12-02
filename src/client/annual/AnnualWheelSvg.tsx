@@ -711,7 +711,7 @@ export function AnnualWheelSvg(props: {
           </h2>
           <ul className="mt-2.5 space-y-1.5 text-xs text-slate-700">
             <li className="flex items-center gap-2">
-              <span className="inline-block h-3 w-3 shrink-0 rounded-sm border border-slate-300 bg-slate-200/80" />
+              <span className="inline-block h-3 w-3 shrink-0 rounded-sm border border-slate-300 bg-linear-to-r from-white via-slate-200 to-slate-400" />
               <span>{t('annual.legend.capacity')}</span>
             </li>
             <li className="flex items-center gap-2">

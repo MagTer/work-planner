@@ -137,6 +137,15 @@ describe('wheelGeometry', () => {
     expect(packed.placed[1]!.lane).toBe(1);
     expect(packed.placed[2]!.clippedEnd).toBe(true);
     expect(packed.placed[2]!.endDay).toBe(364);
+
+    const sameStart = packYearSpans(
+      [
+        { id: 'short', startDate: '2026-04-01', endDate: '2026-04-03' },
+        { id: 'long', startDate: '2026-04-01', endDate: '2026-04-20' },
+      ],
+      2026,
+    );
+    expect(sameStart.placed.map((p) => p.item.id)).toEqual(['long', 'short']);
   });
 
   it('computes neutral capacity share and preserves engine-only finding severity (K5)', () => {
