@@ -20,7 +20,7 @@ units_after:
   U4: [U3]
   U5: [U4]
 units_merged: []
-units_done: [U1, U2, U3]
+units_done: [U1, U2, U3, U4]
 ---
 
 # VISUAL-REFRESH-DESIGN — Calm, exception-first UI redesign (`v0.2.0`)
