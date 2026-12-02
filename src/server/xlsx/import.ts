@@ -39,7 +39,16 @@ export const DEFAULT_MIN_DEVS_ON_DEPLOY = 1;
  * busy for over 300 s (fifth PR #7 review; the reproducing test was killed at its timeout).
  * Every lookup below is a Set or Map, so cost is linear up to the caps.
  */
-export const IMPORT_LIMITS = { maxPeople: 2000, maxTeams: 500 } as const;
+export const IMPORT_LIMITS = {
+  maxPeople: 2000,
+  maxTeams: 500,
+  maxRoles: 200,
+  maxMemberships: 25_000,
+  maxAbsences: 20_000,
+  maxHolidayEntries: 5_000,
+  maxDeploySlots: 2_000,
+  maxPlanningItems: 10_000,
+} as const;
 
 const TEAM_COLORS = [
   '#2563eb', '#0891b2', '#7c3aed', '#db2777', '#ea580c', '#059669', '#475569', '#0d9488',
@@ -110,7 +119,13 @@ export class ImportError extends Error {
       | 'vacations_header_not_found'
       | 'no_target_year'
       | 'too_many_people'
-      | 'too_many_teams',
+      | 'too_many_teams'
+      | 'too_many_roles'
+      | 'too_many_memberships'
+      | 'too_many_absences'
+      | 'too_many_holiday_entries'
+      | 'too_many_deploy_slots'
+      | 'too_many_planning_items',
     message: string,
   ) {
     super(message);
@@ -360,6 +375,8 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   }
   const rawPeople: RawPerson[] = [];
   const seenNames = new Set<string>();
+  const seenVacTeams = new Set<string>();
+  let totalMemberships = 0;
   for (const r of rowNumbers(vac, headerRow + 1)) {
     // Cut to the stored width first, so names equal there are caught as duplicates here
     // instead of merging onto one person at commit.
@@ -377,10 +394,31 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     const teamText = str(getCell(vac, r, 2));
     const role = str(getCell(vac, r, 3));
     if (!role) warn(ctx, { code: 'person_without_role', sheet: SHEETS.vacations, row: r });
+    // Unique per person: "Alpha / Alpha" is one membership (person_teams is keyed on it).
+    const personTeamList: string[] = [];
+    if (teamText) {
+      const perPersonSeen = new Set<string>();
+      for (const rawPart of teamText.split('/')) {
+        const t = rawPart.trim();
+        if (!t || perPersonSeen.has(t)) continue;
+        perPersonSeen.add(t);
+        seenVacTeams.add(t);
+        if (seenVacTeams.size > IMPORT_LIMITS.maxTeams) {
+          throw new ImportError('too_many_teams', `More than ${IMPORT_LIMITS.maxTeams} teams`);
+        }
+        personTeamList.push(t);
+      }
+    }
+    totalMemberships += personTeamList.length;
+    if (totalMemberships > IMPORT_LIMITS.maxMemberships) {
+      throw new ImportError(
+        'too_many_memberships',
+        `More than ${IMPORT_LIMITS.maxMemberships} team memberships`,
+      );
+    }
     rawPeople.push({
       name,
-      // Unique per person: "Alpha / Alpha" is one membership (person_teams is keyed on it).
-      teams: teamText ? [...new Set(teamText.split('/').map((t) => t.trim()).filter(Boolean))] : [],
+      teams: personTeamList,
       role: role ?? 'Unknown',
       manager: str(getCell(vac, r, 4))?.slice(0, 120) ?? null,
       row: r,
@@ -444,6 +482,12 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
         if (inRotation.size > IMPORT_LIMITS.maxTeams) {
           throw new ImportError('too_many_teams', `More than ${IMPORT_LIMITS.maxTeams} teams`);
         }
+      }
+      if (rawSlots.length >= IMPORT_LIMITS.maxDeploySlots) {
+        throw new ImportError(
+          'too_many_deploy_slots',
+          `More than ${IMPORT_LIMITS.maxDeploySlots} deploy slots`,
+        );
       }
       // Cut like Vacations names, so a long lead name still matches its person.
       rawSlots.push({ date, status, team, person: str(getCell(dep, r, cPerson))?.slice(0, 120) ?? null, comment });
@@ -524,15 +568,24 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     warn(ctx, { code: 'min_devs_defaulted', count: rotationOrder.length });
   }
 
-  const people: ImportPlan['people'] = rawPeople.map((p) => ({
-    displayName: nameOut(p.name),
-    // Roles pass the anonymizer too: a role cell can hold a name ("Assistant to …"), and only
-    // team names were exempted by the operator (eighth PR #7 review).
-    role: textOut(p.role)!,
-    managerName: p.manager ? nameOut(p.manager) : null,
-    calendarCode: OPERATIONS_CALENDAR.code,
-    teams: p.teams.map((t) => ({ name: teamOut(t)!, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),
-  }));
+  const seenRoles = new Set<string>();
+  const people: ImportPlan['people'] = rawPeople.map((p) => {
+    // Roles pass the anonymizer BEFORE any 80-char width cut: a role cell can hold a name
+    // ("Assistant to …"), and cutting first would split a name part straddling index 80 and
+    // leave the fragment un-anonymized (eighth PR #7 review; PR #18 review, work-planner:ADR-002).
+    const outRole = textOut(p.role)!;
+    seenRoles.add(outRole.slice(0, 80));
+    if (seenRoles.size > IMPORT_LIMITS.maxRoles) {
+      throw new ImportError('too_many_roles', `More than ${IMPORT_LIMITS.maxRoles} distinct roles`);
+    }
+    return {
+      displayName: nameOut(p.name),
+      role: outRole,
+      managerName: p.manager ? nameOut(p.manager) : null,
+      calendarCode: OPERATIONS_CALENDAR.code,
+      teams: p.teams.map((t) => ({ name: teamOut(t)!, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),
+    };
+  });
   if (people.length) warn(ctx, { code: 'no_country_column', sheet: SHEETS.vacations, count: people.length });
 
   // ---- Absences ----
@@ -557,6 +610,12 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     }
     for (const { token, dates } of byKey.values()) {
       for (const [startDate, endDate] of coalesceDates(dates, true)) {
+        if (absences.length >= IMPORT_LIMITS.maxAbsences) {
+          throw new ImportError(
+            'too_many_absences',
+            `More than ${IMPORT_LIMITS.maxAbsences} absences`,
+          );
+        }
         absences.push({
           personName: nameOut(p.name),
           startDate,
@@ -602,6 +661,12 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     p: Partial<ImportPlan['planningItems'][number]> &
       Pick<ImportPlan['planningItems'][number], 'stream' | 'title' | 'startDate' | 'endDate'>,
   ) => {
+    if (planningItems.length >= IMPORT_LIMITS.maxPlanningItems) {
+      throw new ImportError(
+        'too_many_planning_items',
+        `More than ${IMPORT_LIMITS.maxPlanningItems} planning items`,
+      );
+    }
     const defaults = {
       processArea: null,
       reminderDate: null,
@@ -646,7 +711,16 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
         continue;
       }
       const note = str(getCell(ev, r, 3));
-      const g = groups.get(title) ?? { dates: [], tentative: false, freeze: false, notes: new Set() };
+      let g = groups.get(title);
+      if (!g) {
+        if (groups.size >= IMPORT_LIMITS.maxPlanningItems) {
+          throw new ImportError(
+            'too_many_planning_items',
+            `More than ${IMPORT_LIMITS.maxPlanningItems} planning items`,
+          );
+        }
+        g = { dates: [], tentative: false, freeze: false, notes: new Set() };
+      }
       g.dates.push(d);
       if (/\(preliminary\)/i.test(title) || (note && /to be confirmed|tbc|preliminary/i.test(note))) {
         g.tentative = true;
@@ -724,12 +798,26 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
       // push, not [...list, d]: copying per row was quadratic (ninth PR #7 review, 58 s measured
       // for 150,000 rows of one name).
       let list = byName.get(name);
-      if (!list) byName.set(name, (list = []));
+      if (!list) {
+        if (byName.size >= IMPORT_LIMITS.maxHolidayEntries) {
+          throw new ImportError(
+            'too_many_holiday_entries',
+            `More than ${IMPORT_LIMITS.maxHolidayEntries} holiday entries`,
+          );
+        }
+        byName.set(name, (list = []));
+      }
       list.push(d);
     }
     for (const [name, dates] of byName) {
       const kind: HolidayKind = /break|lov\b/i.test(name) ? 'school_break' : 'public_holiday';
       for (const [startDate, endDate] of coalesceDates(dates, false)) {
+        if (holidayEntries.length >= IMPORT_LIMITS.maxHolidayEntries) {
+          throw new ImportError(
+            'too_many_holiday_entries',
+            `More than ${IMPORT_LIMITS.maxHolidayEntries} holiday entries`,
+          );
+        }
         holidayEntries.push({ startDate, endDate, name: textOut(name)!, kind });
       }
     }
