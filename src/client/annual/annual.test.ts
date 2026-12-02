@@ -14,6 +14,7 @@ import {
   dateToAngle,
   daysInYear,
   describeAnnularSector,
+  heatFill,
   packYearSpans,
   polarToCartesian,
   reminderDeadlineInYear,
@@ -180,6 +181,23 @@ describe('wheelGeometry', () => {
     // Closed week (no operational workdays) reports null share, never 0%.
     expect(summaries[1]!.confirmedShare).toBeNull();
     expect(summaries[1]!.worstSeverity).toBeNull();
+  });
+
+  it('inverts heatFill so 100 % availability is pure white and heavier absence deepens cool slate', () => {
+    expect(heatFill(null)).toBe('#f8fafc');
+    expect(heatFill(1)).toBe('#ffffff');
+    expect(heatFill(1.2)).toBe('#ffffff');
+
+    const slightAbsence = heatFill(0.8);
+    const heavyAbsence = heatFill(0.2);
+    const fullAbsence = heatFill(0);
+    expect(slightAbsence).toMatch(/^rgba\(100, 116, 139, 0\.\d+\)$/);
+    expect(heavyAbsence).toMatch(/^rgba\(100, 116, 139, 0\.\d+\)$/);
+    expect(fullAbsence).toBe('rgba(100, 116, 139, 0.440)');
+
+    const alphaOf = (rgba: string) => Number(rgba.match(/, (0\.\d+)\)/)?.[1]);
+    expect(alphaOf(heavyAbsence)).toBeGreaterThan(alphaOf(slightAbsence));
+    expect(alphaOf(fullAbsence)).toBeGreaterThan(alphaOf(heavyAbsence));
   });
 
   it('projects reminder->deadline arcs inside the displayed year', () => {

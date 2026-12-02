@@ -22,36 +22,71 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
-  test('Årshjul → collision drill-down → absence edit → sandbox banner & reset', async ({ page }) => {
+test.describe('work-planner Hybrid UI E2E (work-planner:VISUAL-REFRESH-U3)', () => {
+  test('Årshjul & Swimlane → header/toolbar warnings → floor-first roles & team groups → paint popover & sandbox reset', async ({
+    page,
+  }) => {
     const errors = trackRuntimeErrors(page);
 
-    // 1. Open Annual Wheel (Årshjul) for 2026
+    // 1. Open Annual Wheel (Årshjul) for 2026 and verify hybrid legend + swimlane switch
     await page.goto('/?view=annual&year=2026&layout=wheel');
     await expect(page.getByRole('heading', { name: 'Work Planner' })).toBeVisible();
     await expect(page.getByText(/work-planner v\d+\.\d+\.\d+/)).toBeVisible();
     await expect(page.getByLabel('Annual planning wheel for 2026')).toBeVisible();
+    await expect(
+      page.getByText('Weekly absence share (red/amber dots = engine warnings)'),
+    ).toBeVisible();
     await expect(page.getByText('Demo workspace')).toBeVisible();
     await expect(page.getByTestId('sandbox-banner')).toHaveCount(0);
+
+    // Switch briefly to 12-month swimlane and back to wheel
+    await page.getByRole('button', { name: '12-month swimlane' }).click();
+    await expect(page).toHaveURL(/layout=swimlane/);
+    await expect(page.getByText('Capacity heat & warnings')).toBeVisible();
+    await page.getByRole('button', { name: 'Annual wheel', exact: true }).click();
+    await expect(page.getByLabel('Annual planning wheel for 2026')).toBeVisible();
 
     // 2. Drill down from December 2026 into the Operational Timeline (planted collisions on Dec 8 & Dec 15)
     await page.locator('[role="button"][aria-label="December 2026"]').click();
     await expect(page).toHaveURL(/from=2026-11-30/);
     await expect(page).toHaveURL(/zoom=6w/);
 
-    // 3. Collision drill-down: open warnings panel and jump to a colliding deploy slot
-    const warningsBtn = page.getByTestId('timeline-toolbar').getByRole('button', { name: /^Warnings \(\d+\)$/ });
-    await expect(warningsBtn).toBeVisible();
-    await warningsBtn.click();
-    await expect(page.getByRole('heading', { name: 'Warnings' })).toBeVisible();
+    // 3. Floor-first role visibility (+ Show 8 other roles) & team group subheaders
+    const toggleOtherRoles = page.getByTestId('toggle-other-roles');
+    await expect(toggleOtherRoles).toHaveText('+ Show 8 other roles');
+    const gaCapacityRow = page.locator('main').getByText('GA Tracking', { exact: true });
+    await expect(gaCapacityRow).toHaveCount(0);
+    await toggleOtherRoles.click();
+    await expect(toggleOtherRoles).toHaveText('Hide other roles');
+    await expect(gaCapacityRow).toBeVisible();
+    await toggleOtherRoles.click();
+    await expect(toggleOtherRoles).toHaveText('+ Show 8 other roles');
+
+    await expect(page.getByRole('button', { name: /^Platform · \d+$/ })).toBeVisible();
+
+    // 4. Date-header warning indicator -> day-filtered FindingsPanel -> Show whole range -> Deploy drawer
+    const dec8WarningBadge = page.getByRole('button', { name: /^8 Dec 2026: \d+ warnings$/ });
+    await expect(dec8WarningBadge).toBeVisible();
+    await dec8WarningBadge.click();
+    await expect(page.getByRole('heading', { name: 'Warnings on 8 Dec 2026' })).toBeVisible();
+    await page.getByRole('button', { name: 'Show whole range' }).click();
+    await expect(page.getByRole('heading', { name: 'Warnings', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open deploy' }).first()).toBeVisible();
     await page.getByRole('button', { name: 'Open deploy' }).first().click();
     await expect(page.getByRole('heading', { name: /^Deploy \d/, level: 2 })).toBeVisible();
     await page.getByRole('button', { name: 'Close' }).click();
 
-    // 4. Absence edit: drag-paint a 2-day vacation on Oskar Nyström (2–3 Dec 2026), forking a private sandbox
+    // Also verify toolbar summary Warnings (N) pill remains visible
+    const warningsBtn = page
+      .getByTestId('timeline-toolbar')
+      .getByRole('button', { name: /^Warnings \(\d+\)$/ });
+    await expect(warningsBtn).toBeVisible();
+
+    // 5. Absence edit via Paint absences popover: drag-paint a 2-day vacation on Oskar Nyström (2–3 Dec 2026)
     await page.getByRole('button', { name: 'Paint absences', exact: true }).click();
     await page.getByRole('button', { name: 'Vacation', exact: true }).click();
+    await expect(page.getByText('Brush: Vacation')).toBeVisible();
+
     const startCell = page.locator('[title="Oskar Nyström, 2 Dec 2026: available"]');
     const endCell = page.locator('[title="Oskar Nyström, 3 Dec 2026: available"]');
     await startCell.scrollIntoViewIfNeeded();
@@ -65,6 +100,10 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     await page.mouse.move(endBox.x + endBox.width / 2, endBox.y + endBox.height / 2, { steps: 5 });
     await page.mouse.up();
 
+    // Dismiss active brush via Done chip
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByText('Brush: Vacation')).toHaveCount(0);
+
     // Verify painted absence persisted and sandbox banner appeared
     await expect(page.locator('[title="Oskar Nyström, 2 Dec 2026: Vacation"]')).toBeVisible();
     await expect(page.locator('[title="Oskar Nyström, 3 Dec 2026: Vacation"]')).toBeVisible();
@@ -77,7 +116,7 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     await expect(page.getByTestId('sandbox-banner')).toBeVisible();
     await expect(page.locator('[title="Oskar Nyström, 2 Dec 2026: Vacation"]')).toBeVisible();
 
-    // 5. Reset sandbox from the sandbox banner
+    // 6. Reset sandbox from the sandbox banner
     await banner.getByRole('button', { name: 'Reset sandbox' }).click();
     await banner.getByRole('button', { name: 'Confirm reset' }).click();
     await expect(page.getByTestId('sandbox-banner')).toHaveCount(0);
@@ -140,7 +179,7 @@ test.describe('work-planner E2E (work-planner:WORK-PLANNER-U7)', () => {
     const nameParts = [...new Set(FIXTURE_NAMES.flatMap((n) => n.split(/[\s-]+/)).filter(Boolean))];
     for (const part of nameParts) {
       const pattern = new RegExp(
-        `(?<![\\p{L}\\p{N}])${escapeRegExp(part)}(?:[:'’]?s|['’])?(?![\\p{L}\\p{N}])`,
+        `(?<![\\p{L}\\p{N}])${escapeRegExp(part)}(?:[:'\u2019]?s|['\u2019])?(?![\\p{L}\\p{N}])`,
         'iu',
       );
       expect(workspaceText, `leaked name part: ${part}`).not.toMatch(pattern);

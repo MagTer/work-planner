@@ -257,7 +257,7 @@ export const en = {
   'annual.hub.reminders': '{count} active reminders',
 
   'annual.legend.title': 'Annual wheel rings',
-  'annual.legend.capacity': 'Weekly availability share (red/amber dots = engine warnings)',
+  'annual.legend.capacity': 'Weekly absence share (red/amber dots = engine warnings)',
   'annual.legend.reminderArc': 'Reminder (R) → Deadline (D) lead time',
   'annual.legend.today': 'Today marker',
   'annual.legend.tentative': 'Dashed outline = to be confirmed',

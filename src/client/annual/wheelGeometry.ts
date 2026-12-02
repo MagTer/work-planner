@@ -177,7 +177,7 @@ export function packYearSpans<T extends YearSpan>(
     .sort(
       (a, b) =>
         a.item.startDate.localeCompare(b.item.startDate) ||
-        b.item.endDate.localeCompare(a.item.endDate) ||
+        a.item.endDate.localeCompare(a.item.endDate) ||
         a.i - b.i,
     );
 
@@ -227,14 +227,14 @@ export interface StreamSvgStyle {
   text: string;
 }
 
-/** SVG fill/stroke palette aligned with Tailwind `STREAM_CLASS` in `timeline/styles.ts`. */
+/** Softened SVG fill/stroke palette aligned with `STREAM_CLASS` in `timeline/styles.ts`. */
 export const STREAM_SVG_STYLE: Record<PlanningStream, StreamSvgStyle> = {
-  hr: { fill: '#fecdd3', stroke: '#e11d48', text: '#881337' },
-  release: { fill: '#f5d0fe', stroke: '#c026d3', text: '#701a75' },
-  impacting_event: { fill: '#fed7aa', stroke: '#ea580c', text: '#7c2d12' },
-  freeze_window: { fill: '#e0e7ff', stroke: '#4f46e5', text: '#312e81' },
-  demo: { fill: '#ccfbf1', stroke: '#0d9488', text: '#134e4a' },
-  ceremony: { fill: '#ecfccb', stroke: '#65a30d', text: '#365314' },
+  hr: { fill: '#ffe4e6', stroke: '#f43f5e', text: '#881337' },
+  release: { fill: '#f3e8ff', stroke: '#a855f7', text: '#581c87' },
+  impacting_event: { fill: '#fef3c7', stroke: '#f59e0b', text: '#78350f' },
+  freeze_window: { fill: '#e0e7ff', stroke: '#6366f1', text: '#312e81' },
+  demo: { fill: '#ccfbf1', stroke: '#14b8a6', text: '#134e4a' },
+  ceremony: { fill: '#d1fae5', stroke: '#10b981', text: '#064e3b' },
 };
 
 export interface WeekHeatSummary {
@@ -294,12 +294,18 @@ export function buildWeekHeatSummaries(
   });
 }
 
-/** Neutral slate fill for capacity share (higher availability = deeper neutral tone; K5). */
+/**
+ * Quiet-when-healthy neutral slate fill for weekly availability share (work-planner:ADR-003):
+ * 100 % availability returns pure white ('#ffffff'), closed weeks return '#f8fafc', and partial
+ * absence applies a cool-slate wash proportional to 1 - share. Never compares against floors.
+ */
 export function heatFill(share: number | null): string {
-  if (share === null) return '#f1f5f9';
+  if (share === null) return '#f8fafc';
   const clamped = Math.max(0, Math.min(1, share));
-  const alpha = (0.12 + clamped * 0.48).toFixed(3);
-  return `rgba(71, 85, 105, ${alpha})`;
+  const absenceShare = 1 - clamped;
+  if (absenceShare <= 0.001) return '#ffffff';
+  const alpha = (0.06 + absenceShare * 0.38).toFixed(3);
+  return `rgba(100, 116, 139, ${alpha})`;
 }
 
 /** Computes reminder->deadline span clipped to `year`, if either date sits inside `year`. */

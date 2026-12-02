@@ -37,9 +37,9 @@ const STREAM_LANES: readonly LaneDef[] = [
 ];
 
 const HOLIDAY_CLASS: Record<HolidayEntry['kind'], string> = {
-  public_holiday: 'bg-red-100 border-red-400 text-red-900',
-  company_bridge: 'bg-orange-100 border-orange-400 text-orange-900',
-  school_break: 'bg-sky-100 border-sky-400 text-sky-900',
+  public_holiday: 'bg-rose-50/95 border-rose-300 text-rose-900',
+  company_bridge: 'bg-amber-50/95 border-amber-300 text-amber-900',
+  school_break: 'bg-sky-50/95 border-sky-300 text-sky-900',
 };
 
 const ROW_HEIGHT = 28;
@@ -122,17 +122,19 @@ export function SwimlaneView(props: {
 
   return (
     <div className="overflow-x-auto p-4">
-      <div className="min-w-[880px] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xs">
+      <div className="min-w-[880px] overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs">
         {/* Quarter header row */}
-        <div className="flex border-b border-slate-200 bg-slate-100 text-xs font-semibold text-slate-700">
-          <div className="w-48 shrink-0 border-r border-slate-200 px-3 py-1.5">{year}</div>
+        <div className="flex border-b border-slate-200/90 bg-slate-50/90 text-xs font-semibold text-slate-700">
+          <div className="w-48 shrink-0 border-r border-slate-200/90 px-3 py-1.5 tabular-nums">
+            {String(year)}
+          </div>
           <div className="relative flex-1">
             {quarters.map((q) => (
               <button
                 key={q.quarter}
                 type="button"
                 style={{ left: `${q.leftPct}%`, width: `${q.widthPct}%` }}
-                className="absolute inset-y-0 border-r border-slate-300 text-center hover:bg-sky-50"
+                className="absolute inset-y-0 border-r border-slate-200/90 text-center transition-colors hover:bg-slate-100/80"
                 title={t('annual.inspector.quarter', {
                   quarter: t('annual.quarterRange', { quarter: q.quarter, year: String(year) }),
                 })}
@@ -146,15 +148,15 @@ export function SwimlaneView(props: {
         </div>
 
         {/* 12-Month header row */}
-        <div className="flex border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-700">
-          <div className="w-48 shrink-0 border-r border-slate-200 px-3 py-1.5" />
+        <div className="flex border-b border-slate-200/90 bg-white text-xs font-medium text-slate-700">
+          <div className="w-48 shrink-0 border-r border-slate-200/90 px-3 py-1.5" />
           <div className="relative flex-1">
             {months.map((m) => (
               <button
                 key={m.month}
                 type="button"
                 style={{ left: `${m.leftPct}%`, width: `${m.widthPct}%` }}
-                className="absolute inset-y-0 border-r border-slate-200 text-center hover:bg-sky-50"
+                className="absolute inset-y-0 border-r border-slate-200/70 text-center transition-colors hover:bg-slate-50"
                 title={t('annual.inspector.month', {
                   month: t('annual.monthLabel', { month: formatMonthName(year, m.month), year: String(year) }),
                 })}
@@ -168,8 +170,8 @@ export function SwimlaneView(props: {
         </div>
 
         {/* Capacity Heat & Warnings Swimlane */}
-        <div className="flex border-b border-slate-200">
-          <div className="w-48 shrink-0 border-r border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700">
+        <div className="flex border-b border-slate-200/90">
+          <div className="w-48 shrink-0 border-r border-slate-200/90 bg-slate-50/50 px-3 py-2 text-xs font-medium text-slate-700">
             {t('annual.swimlane.capacity')}
           </div>
           <div className="relative h-9 flex-1 bg-white">
@@ -216,7 +218,7 @@ export function SwimlaneView(props: {
                   }}
                   title={title}
                   aria-label={title}
-                  className="absolute inset-y-1 flex items-center justify-center border-r border-white/80 hover:ring-1 hover:ring-slate-700"
+                  className="absolute inset-y-1 flex items-center justify-center border-r border-slate-200/60 hover:z-10 hover:ring-1 hover:ring-slate-400"
                   onClick={() => props.onDrillDownWeek(w.week.weekStart)}
                 >
                   {w.worstSeverity && w.worstSeverity !== 'info' && (
@@ -242,8 +244,8 @@ export function SwimlaneView(props: {
         {packedLanes.map(({ def, packed }) => {
           const height = Math.max(ROW_HEIGHT + 8, packed.laneCount * ROW_HEIGHT + 10);
           return (
-            <div key={def.key} className="flex border-b border-slate-200">
-              <div className="w-48 shrink-0 border-r border-slate-200 bg-slate-50/50 px-3 py-2 text-xs font-medium text-slate-700">
+            <div key={def.key} className="flex border-b border-slate-200/90">
+              <div className="w-48 shrink-0 border-r border-slate-200/90 bg-slate-50/40 px-3 py-2 text-xs font-medium text-slate-700">
                 {t(def.labelKey)}
               </div>
               <div className="relative flex-1 bg-white" style={{ height }}>
@@ -252,7 +254,7 @@ export function SwimlaneView(props: {
                     key={m.month}
                     style={{ left: `${m.leftPct}%` }}
                     className={`pointer-events-none absolute inset-y-0 border-l ${
-                      (m.month - 1) % 3 === 0 ? 'border-slate-200' : 'border-slate-100'
+                      (m.month - 1) % 3 === 0 ? 'border-slate-200/80' : 'border-slate-100'
                     }`}
                   />
                 ))}
@@ -308,7 +310,9 @@ export function SwimlaneView(props: {
                             )}%`,
                             top: top + 11,
                           }}
-                          className="pointer-events-none absolute border-t-2 border-dashed border-amber-500"
+                          className={`pointer-events-none absolute border-t border-dashed ${
+                            isSelected ? 'border-amber-600' : 'border-slate-300'
+                          }`}
                         />
                       )}
                       {rd?.reminderDate && (
@@ -318,7 +322,7 @@ export function SwimlaneView(props: {
                             top: top + 4,
                           }}
                           title={t('cell.reminder', { title: it.title })}
-                          className="pointer-events-none absolute z-10 -ml-2 flex h-4 w-4 items-center justify-center rounded-full border border-amber-700 bg-amber-100 text-[9px] font-bold text-amber-900"
+                          className="pointer-events-none absolute z-10 -ml-2 flex h-4 w-4 items-center justify-center rounded-full border border-amber-400 bg-amber-50 text-[9px] font-bold text-amber-900"
                         >
                           {t('cell.reminderMark')}
                         </span>
@@ -342,7 +346,7 @@ export function SwimlaneView(props: {
                           style={{ left: `${leftPct}%`, width: `${widthPct}%`, top }}
                           title={tooltip}
                           onClick={() => props.onSelectItem(it)}
-                          className={`absolute h-6 truncate rounded border px-1.5 text-left text-[11px] font-medium hover:brightness-95 ${
+                          className={`absolute h-6 truncate rounded-md border px-1.5 text-left text-[11px] font-medium shadow-2xs transition-all hover:brightness-95 ${
                             STREAM_CLASS[it.stream]
                           } ${it.isTentative ? 'border-dashed' : ''} ${
                             isSelected ? 'ring-2 ring-slate-900' : ''
@@ -368,13 +372,13 @@ export function SwimlaneView(props: {
 
         {/* Operations Holidays & School Breaks Swimlane */}
         <div className="flex">
-          <div className="flex w-48 shrink-0 flex-col justify-between border-r border-slate-200 bg-slate-50/50 px-3 py-2 text-xs">
+          <div className="flex w-48 shrink-0 flex-col justify-between border-r border-slate-200/90 bg-slate-50/40 px-3 py-2 text-xs">
             <span className="font-medium text-slate-700">
               {t('annual.swimlane.holidays', { code: props.opsCalendarCode })}
             </span>
             <button
               type="button"
-              className="mt-1 w-fit text-[11px] text-sky-700 underline hover:text-sky-900"
+              className="mt-1 w-fit text-[11px] font-medium text-slate-600 underline hover:text-slate-900"
               onClick={props.onOpenHolidays}
             >
               {t('annual.swimlane.manageHolidays')}
@@ -389,7 +393,7 @@ export function SwimlaneView(props: {
                 key={m.month}
                 style={{ left: `${m.leftPct}%` }}
                 className={`pointer-events-none absolute inset-y-0 border-l ${
-                  (m.month - 1) % 3 === 0 ? 'border-slate-200' : 'border-slate-100'
+                  (m.month - 1) % 3 === 0 ? 'border-slate-200/80' : 'border-slate-100'
                 }`}
               />
             ))}
@@ -409,7 +413,7 @@ export function SwimlaneView(props: {
                   style={{ left: `${leftPct}%`, width: `${widthPct}%`, top }}
                   title={label}
                   onClick={props.onOpenHolidays}
-                  className={`absolute h-6 truncate rounded border px-1 text-left text-[10px] font-medium hover:brightness-95 ${
+                  className={`absolute h-6 truncate rounded-md border px-1.5 text-left text-[10px] font-medium hover:brightness-95 ${
                     HOLIDAY_CLASS[p.item.kind]
                   }`}
                 >
