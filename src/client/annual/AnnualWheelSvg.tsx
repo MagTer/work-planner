@@ -24,10 +24,10 @@ const CX = 380;
 const CY = 380;
 
 const RINGS: Record<WheelRingKey, { inner: number; outer: number; bg: string; labelKey: MessageKey }> = {
-  hr: { inner: 224, outer: 270, bg: '#fff1f2', labelKey: 'annual.ring.hr' },
-  releases: { inner: 176, outer: 219, bg: '#faf5ff', labelKey: 'annual.ring.releases' },
-  freezes: { inner: 146, outer: 171, bg: '#eef2ff', labelKey: 'annual.ring.freezes' },
-  ceremonies: { inner: 96, outer: 129, bg: '#f0fdfa', labelKey: 'annual.ring.ceremonies' },
+  hr: { inner: 224, outer: 270, bg: '#ffffff', labelKey: 'annual.ring.hr' },
+  releases: { inner: 176, outer: 219, bg: '#f8fafc', labelKey: 'annual.ring.releases' },
+  freezes: { inner: 146, outer: 171, bg: '#ffffff', labelKey: 'annual.ring.freezes' },
+  ceremonies: { inner: 96, outer: 129, bg: '#f8fafc', labelKey: 'annual.ring.ceremonies' },
 };
 
 const HOLIDAY_BAND = { inner: 133, outer: 144 };
@@ -37,8 +37,8 @@ const QUARTER_RING = { inner: 334, outer: 362 };
 const HUB_RADIUS = 90;
 
 const HOLIDAY_FILL: Record<HolidayEntry['kind'], string> = {
-  public_holiday: '#ef4444',
-  company_bridge: '#f97316',
+  public_holiday: '#f43f5e',
+  company_bridge: '#f59e0b',
   school_break: '#38bdf8',
 };
 
@@ -149,14 +149,14 @@ export function AnnualWheelSvg(props: {
 
   return (
     <div className="flex flex-col gap-4 p-4 lg:flex-row lg:items-start">
-      <div className="flex flex-1 justify-center">
+      <div className="flex flex-1 justify-center rounded-xl border border-slate-200/90 bg-white p-4 shadow-xs">
         <svg
           viewBox="0 0 760 760"
           className="h-auto w-full max-w-[740px] select-none"
           role="group"
           aria-label={t('annual.wheelAria', { year: String(year) })}
         >
-          {/* Subtle ring backgrounds */}
+          {/* Neutral alternating ring backgrounds */}
           {(['hr', 'releases', 'freezes', 'ceremonies'] as const).map((key) => {
             const r = RINGS[key];
             const mid = (r.inner + r.outer) / 2;
@@ -206,10 +206,10 @@ export function AnnualWheelSvg(props: {
               >
                 <path
                   d={describeAnnularSector(CX, CY, QUARTER_RING.inner, QUARTER_RING.outer, a0, a1)}
-                  fill={q % 2 === 1 ? '#e2e8f0' : '#f1f5f9'}
+                  fill={q % 2 === 1 ? '#f1f5f9' : '#f8fafc'}
                   stroke="#cbd5e1"
                   strokeWidth={1}
-                  className="transition-opacity hover:opacity-80"
+                  className="transition-colors hover:fill-slate-200/70"
                 />
                 <text
                   x={labelPos.x}
@@ -249,16 +249,16 @@ export function AnnualWheelSvg(props: {
                 <path
                   d={describeAnnularSector(CX, CY, MONTH_RING.inner, MONTH_RING.outer, a0, a1)}
                   fill={m % 2 === 1 ? '#ffffff' : '#f8fafc'}
-                  stroke="#cbd5e1"
+                  stroke="#e2e8f0"
                   strokeWidth={1}
-                  className="transition-colors hover:fill-sky-50"
+                  className="transition-colors hover:fill-slate-100"
                 />
                 <text
                   x={labelPos.x}
                   y={labelPos.y}
                   textAnchor="middle"
                   dominantBaseline="central"
-                  className="pointer-events-none fill-slate-800 text-[12px] font-medium"
+                  className="pointer-events-none fill-slate-700 text-[12px] font-medium"
                 >
                   {formatShortMonth(year, m)}
                 </text>
@@ -280,7 +280,7 @@ export function AnnualWheelSvg(props: {
                 x2={p1.x}
                 y2={p1.y}
                 stroke={isQuarterEdge ? '#cbd5e1' : '#e2e8f0'}
-                strokeWidth={isQuarterEdge ? 1.2 : 0.75}
+                strokeWidth={isQuarterEdge ? 1.1 : 0.7}
                 className="pointer-events-none"
               />
             );
@@ -300,7 +300,7 @@ export function AnnualWheelSvg(props: {
             />
           ))}
 
-          {/* Capacity Heat & Warnings Ring (~52 weeks) */}
+          {/* Capacity Heat & Warnings Ring (~52 weeks, quiet-when-healthy) */}
           {props.weekHeat.map((w) => {
             const a0 = dateToAngle(w.clippedStart, year, false);
             const a1 = dateToAngle(w.clippedEnd, year, true);
@@ -336,8 +336,8 @@ export function AnnualWheelSvg(props: {
                 <path
                   d={describeAnnularSector(CX, CY, CAPACITY_RING.inner, CAPACITY_RING.outer, a0, a1)}
                   fill={heatFill(w.confirmedShare)}
-                  stroke="#ffffff"
-                  strokeWidth={0.8}
+                  stroke="#e2e8f0"
+                  strokeWidth={0.65}
                 />
                 {w.worstSeverity && w.worstSeverity !== 'info' && (
                   <circle
@@ -380,7 +380,7 @@ export function AnnualWheelSvg(props: {
                     endAngle,
                   )}
                   fill={HOLIDAY_FILL[entry.kind]}
-                  fillOpacity={entry.kind === 'school_break' ? 0.55 : 0.85}
+                  fillOpacity={entry.kind === 'school_break' ? 0.5 : 0.78}
                   stroke="#ffffff"
                   strokeWidth={0.5}
                 />
@@ -447,7 +447,7 @@ export function AnnualWheelSvg(props: {
             });
           })}
 
-          {/* Reminder (R) -> Deadline (D) connector arcs */}
+          {/* Reminder (R) -> Deadline (D) connector arcs (subtler at rest, emphasized when active) */}
           {reminderArcs.map(({ item, radius, rd }) => {
             const isActive = activeItemId === item.id;
             const rPos = rd.reminderDate
@@ -457,7 +457,11 @@ export function AnnualWheelSvg(props: {
               ? polarToCartesian(CX, CY, radius, dateToAngle(rd.deadlineDate, year, false))
               : null;
             return (
-              <g key={`rd-${item.id}`} className="pointer-events-none">
+              <g
+                key={`rd-${item.id}`}
+                className="pointer-events-none"
+                opacity={activeItemId && !isActive ? 0.45 : 1}
+              >
                 {rd.arcStart && rd.arcEnd && (
                   <path
                     d={describeArcStroke(
@@ -468,8 +472,9 @@ export function AnnualWheelSvg(props: {
                       dateToAngle(rd.arcEnd, year, false),
                     )}
                     fill="none"
-                    stroke={isActive ? '#b45309' : '#d97706'}
-                    strokeWidth={isActive ? 2.4 : 1.5}
+                    stroke={isActive ? '#b45309' : '#94a3b8'}
+                    strokeOpacity={isActive ? 0.95 : 0.55}
+                    strokeWidth={isActive ? 2.2 : 1.25}
                     strokeDasharray="3 2"
                   />
                 )}
@@ -478,10 +483,10 @@ export function AnnualWheelSvg(props: {
                     <circle
                       cx={rPos.x}
                       cy={rPos.y}
-                      r={isActive ? 6.5 : 5}
+                      r={isActive ? 6.5 : 4.8}
                       fill="#fef3c7"
-                      stroke="#b45309"
-                      strokeWidth={1.2}
+                      stroke="#d97706"
+                      strokeWidth={1.1}
                     />
                     <text
                       x={rPos.x}
@@ -499,10 +504,10 @@ export function AnnualWheelSvg(props: {
                     <circle
                       cx={dPos.x}
                       cy={dPos.y}
-                      r={isActive ? 6.5 : 5}
+                      r={isActive ? 6.5 : 4.8}
                       fill="#dc2626"
                       stroke="#ffffff"
-                      strokeWidth={1.2}
+                      strokeWidth={1.1}
                     />
                     <text
                       x={dPos.x}
@@ -536,28 +541,37 @@ export function AnnualWheelSvg(props: {
           )}
 
           {/* Center Hub */}
-          <circle cx={CX} cy={CY} r={HUB_RADIUS} fill="#ffffff" stroke="#cbd5e1" strokeWidth={1.5} />
+          <circle cx={CX} cy={CY} r={HUB_RADIUS} fill="#ffffff" stroke="#e2e8f0" strokeWidth={1.5} />
           <text
             x={CX}
             y={CY - 22}
             textAnchor="middle"
-            className="fill-slate-900 text-[28px] font-bold tracking-tight"
+            className="fill-slate-900 text-[28px] font-bold tracking-tight tabular-nums"
           >
-            {year}
+            {String(year)}
           </text>
-          <text x={CX} y={CY + 4} textAnchor="middle" className="fill-slate-600 text-[11px]">
+          <text x={CX} y={CY + 4} textAnchor="middle" className="fill-slate-600 text-[11px] tabular-nums">
             {visibleItemCount === 1 ? t('annual.hub.itemsOne') : t('annual.hub.items', { count: visibleItemCount })}
           </text>
           <text
             x={CX}
             y={CY + 20}
             textAnchor="middle"
-            className={props.warningCount > 0 ? 'fill-amber-700 text-[11px] font-medium' : 'fill-slate-500 text-[11px]'}
+            className={
+              props.warningCount > 0
+                ? 'fill-amber-700 text-[11px] font-medium tabular-nums'
+                : 'fill-slate-400 text-[11px] tabular-nums'
+            }
           >
             {t('annual.hub.warnings', { count: props.warningCount })}
           </text>
           {props.reminderCount > 0 && (
-            <text x={CX} y={CY + 36} textAnchor="middle" className="fill-sky-700 text-[10px] font-medium">
+            <text
+              x={CX}
+              y={CY + 36}
+              textAnchor="middle"
+              className="fill-sky-700 text-[10px] font-medium tabular-nums"
+            >
               {t('annual.hub.reminders', { count: props.reminderCount })}
             </text>
           )}
@@ -566,11 +580,11 @@ export function AnnualWheelSvg(props: {
 
       {/* Right-side Inspector & Legend column */}
       <div className="w-full shrink-0 space-y-3 lg:w-80">
-        <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-2xs">
-          <h2 className="text-xs font-semibold tracking-wide text-slate-600 uppercase">
+        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-xs">
+          <h2 className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
             {t('annual.inspector.title')}
           </h2>
-          <div className="mt-2 text-xs text-slate-700">
+          <div className="mt-2.5 text-xs leading-relaxed text-slate-700">
             {hovered === null && <p className="text-slate-500">{t('annual.inspector.empty')}</p>}
 
             {hovered?.kind === 'quarter' && (
@@ -591,7 +605,7 @@ export function AnnualWheelSvg(props: {
 
             {hovered?.kind === 'week' && (
               <div className="space-y-1">
-                <p className="font-medium text-slate-900">
+                <p className="font-medium text-slate-900 tabular-nums">
                   {hovered.summary.confirmedShare !== null
                     ? t('annual.inspector.week', {
                         week: hovered.summary.week.week,
@@ -691,13 +705,13 @@ export function AnnualWheelSvg(props: {
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-2xs">
-          <h2 className="text-xs font-semibold tracking-wide text-slate-600 uppercase">
+        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-xs">
+          <h2 className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
             {t('annual.legend.title')}
           </h2>
-          <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
+          <ul className="mt-2.5 space-y-1.5 text-xs text-slate-700">
             <li className="flex items-center gap-2">
-              <span className="inline-block h-3 w-3 shrink-0 rounded-sm bg-slate-400" />
+              <span className="inline-block h-3 w-3 shrink-0 rounded-sm border border-slate-300 bg-linear-to-r from-white via-slate-200 to-slate-400" />
               <span>{t('annual.legend.capacity')}</span>
             </li>
             <li className="flex items-center gap-2">
@@ -735,7 +749,7 @@ export function AnnualWheelSvg(props: {
               <span>{t('annual.ring.ceremonies')}</span>
             </li>
             <li className="flex items-center gap-2">
-              <span className="inline-block h-0.5 w-3 shrink-0 border-t-2 border-dashed border-amber-600" />
+              <span className="inline-block h-0.5 w-3 shrink-0 border-t-2 border-dashed border-slate-400" />
               <span>{t('annual.legend.reminderArc')}</span>
             </li>
             <li className="flex items-center gap-2">
