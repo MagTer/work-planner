@@ -178,6 +178,28 @@ export type TrustProxyConfig = boolean | string | readonly string[] | undefined;
 
 export type PeerTrustChecker = (peerIp: string | undefined) => boolean;
 
+function parseIpv6Hextets(canonicalIpv6: string): number[] | null {
+  const parts = canonicalIpv6.split('::');
+  if (parts.length > 2) return null;
+  let groups: string[];
+  if (parts.length === 1) {
+    groups = canonicalIpv6.split(':');
+    if (groups.length !== 8) return null;
+  } else {
+    const left = parts[0] ? parts[0].split(':') : [];
+    const right = parts[1] ? parts[1].split(':') : [];
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    groups = [...left, ...Array<string>(missing).fill('0'), ...right];
+  }
+  const hextets: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    hextets.push(Number.parseInt(g, 16));
+  }
+  return hextets;
+}
+
 function normalizeIpLiteral(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > 64 || /[\s,]/.test(trimmed)) {
@@ -193,14 +215,50 @@ function normalizeIpLiteral(raw: string): string | null {
   const family = isIP(lower);
   if (family === 4) return lower;
   if (family === 6) {
+    let canonical = lower;
     try {
       const host = new URL(`http://[${lower}]`).hostname;
-      return host.slice(1, -1);
+      canonical = host.slice(1, -1);
     } catch {
-      return lower;
+      return null;
     }
+    const hextets = parseIpv6Hextets(canonical);
+    if (
+      hextets &&
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0xffff
+    ) {
+      const hi = hextets[6]!;
+      const lo = hextets[7]!;
+      return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+    }
+    return canonical;
   }
   return null;
+}
+
+/**
+ * Canonicalizes an IP string into a rate-limit bucket key: IPv4 (including ::ffff: mapped
+ * IPv4 in dotted or hex form) maps to its /32 address, and IPv6 maps to its /64 prefix so
+ * rotating interface identifiers within one /64 allocation shares a single budget.
+ */
+export function rateLimitKeyFromIp(rawIp: string): string {
+  if (typeof rawIp !== 'string' || rawIp.length === 0) return 'unknown';
+  const normalized = normalizeIpLiteral(rawIp);
+  if (!normalized) return rawIp;
+  const family = isIP(normalized);
+  if (family === 4) return normalized;
+  if (family === 6) {
+    const hextets = parseIpv6Hextets(normalized);
+    if (hextets) {
+      return `${hextets[0]!.toString(16)}:${hextets[1]!.toString(16)}:${hextets[2]!.toString(16)}:${hextets[3]!.toString(16)}::/64`;
+    }
+  }
+  return normalized;
 }
 
 export function compileTrustProxy(trustProxy: TrustProxyConfig): PeerTrustChecker {
@@ -331,20 +389,26 @@ export class SlidingWindowRateLimiter {
     if (!this.hits.has(key) && this.hits.size >= this.maxKeys) {
       this.compact(cutoff);
       if (this.hits.size >= this.maxKeys) {
-        // Evict only the oldest non-blocked key so single-hit churn cannot reset an active block.
-        let victimKey: string | undefined;
+        // Prefer evicting an unblocked key so single-hit churn cannot reset an active block.
+        // If every slot holds an actively blocked key, evict the soonest-expiring block so
+        // filling maxKeys cannot 429-lock out unseen clients globally.
+        let unblockedKey: string | undefined;
+        let soonestBlockedKey: string | undefined;
+        let soonestBlockedTs = Infinity;
         for (const [k, timestamps] of this.hits) {
           if (timestamps.length < this.maxRequests) {
-            victimKey = k;
+            unblockedKey = k;
             break;
           }
+          const oldestTs = timestamps[0] ?? 0;
+          if (oldestTs < soonestBlockedTs) {
+            soonestBlockedTs = oldestTs;
+            soonestBlockedKey = k;
+          }
         }
+        const victimKey = unblockedKey ?? soonestBlockedKey ?? this.hits.keys().next().value;
         if (victimKey !== undefined) {
           this.hits.delete(victimKey);
-        } else {
-          // Every slot in maxKeys is actively rate-limited within the window: fail closed.
-          const retryAfterSec = Math.max(1, Math.ceil(this.windowMs / 1000));
-          return { allowed: false, retryAfterSec };
         }
       }
     }

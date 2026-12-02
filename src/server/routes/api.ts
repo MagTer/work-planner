@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, lte, ne } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import {
@@ -51,6 +51,7 @@ import {
   compileTrustProxy,
   createAdminSessionToken,
   isSameOriginRequest,
+  rateLimitKeyFromIp,
   resolveClientIp,
   SANDBOX_COOKIE_NAME,
   shouldUseSecureCookie,
@@ -295,7 +296,7 @@ export function registerApiRoutes(
   }
 
   function clientIpKey(request: FastifyRequest): string {
-    return resolveClientIp(request, isTrustedPeer);
+    return rateLimitKeyFromIp(resolveClientIp(request, isTrustedPeer));
   }
 
   function adminCookieOptions(request: FastifyRequest) {
@@ -365,12 +366,16 @@ export function registerApiRoutes(
     tx: AppDatabase,
     workspaceId: string,
     candidateRole: string,
+    excludePersonId?: string,
   ): Promise<void> {
+    const peopleFilter = excludePersonId
+      ? and(eq(people.workspaceId, workspaceId), ne(people.id, excludePersonId))
+      : eq(people.workspaceId, workspaceId);
     const [personRoleRows, ruleRoleRows] = await Promise.all([
       tx
         .selectDistinct({ role: people.role })
         .from(people)
-        .where(eq(people.workspaceId, workspaceId)),
+        .where(peopleFilter),
       tx
         .selectDistinct({ role: roleCapacityRules.role })
         .from(roleCapacityRules)
@@ -842,7 +847,7 @@ export function registerApiRoutes(
           .limit(1);
         if (!existing) return null;
         if (body.role !== undefined && body.role !== existing.role) {
-          await assertRoleWithinWorkspaceLimit(tx, ctx.workspace.id, body.role);
+          await assertRoleWithinWorkspaceLimit(tx, ctx.workspace.id, body.role, existing.id);
         }
 
         const patch: Partial<typeof people.$inferInsert> = {};

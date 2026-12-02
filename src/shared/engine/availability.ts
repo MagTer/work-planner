@@ -45,10 +45,10 @@ export interface EngineOptions {
  */
 export const OPERATIONS_TIME_ZONE = 'Europe/Stockholm';
 
-export const DEFAULT_ENGINE_OPTIONS = {
+export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   operationsCalendarCode: 'SE',
   developerRole: 'Developer',
-} satisfies EngineOptions;
+};
 
 /** Holiday kinds that make a person unavailable. `school_break` is informational only (R3.3). */
 const UNAVAILABLE_HOLIDAY_KINDS: ReadonlySet<HolidayKind> = new Set([

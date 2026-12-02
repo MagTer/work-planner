@@ -1607,7 +1607,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
         writeMaxPerWindow: 50,
         exportMaxPerWindow: 10,
       },
-    } as Parameters<typeof buildApp>[0]);
+    });
 
     try {
       // #1: GET /api/export.xlsx and /api/export.json and /api/workspace prevent Cloudflare/browser caching
@@ -1682,6 +1682,26 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
         payload: { password: ADMIN_PASS },
       });
       expect(spoofBlocked.statusCode).toBe(429);
+
+      // #4: Rotating host addresses inside the same IPv6 /64 shares a single rate-limit bucket
+      for (const addr of ['2001:db8:cafe:7::1', '2001:db8:cafe:7:dead:beef:1234:5678']) {
+        const res = await hardenedApp.inject({
+          method: 'POST',
+          url: '/api/admin/login',
+          remoteAddress: '10.42.0.10',
+          headers: { 'cf-connecting-ip': addr },
+          payload: { password: 'wrong-password-attempt' },
+        });
+        expect(res.statusCode).toBe(401);
+      }
+      const ipv6SubnetBlocked = await hardenedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '2001:db8:cafe:7::ffff' },
+        payload: { password: ADMIN_PASS },
+      });
+      expect(ipv6SubnetBlocked.statusCode).toBe(429);
     } finally {
       await hardenedApp.close();
     }
@@ -1725,13 +1745,22 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       expect(t2.statusCode).toBe(400);
       expect(t2.json<{ error: string }>().error).toMatch(new RegExp(`limit of ${maxTeamsCap} teams`, 'i'));
 
-      const r1 = await rowCappedApp.inject({
-        method: 'PUT',
-        url: '/api/role-rules',
+      const sandboxSnap = (await rowCappedApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie: capCookie } })).json<WorkspaceSnapshot>();
+      const calId = sandboxSnap.calendars[0]!.id;
+      const p1 = await rowCappedApp.inject({
+        method: 'POST',
+        url: '/api/people',
         headers: { cookie: capCookie },
-        payload: { role: 'BrandNewRoleA', minAvailableWeekdays: 1, minAvailableDeployDays: 1 },
+        payload: {
+          displayName: 'Sole Role Holder',
+          role: 'BrandNewRoleA',
+          calendarId: calId,
+          active: true,
+          teams: [],
+        },
       });
-      expect(r1.statusCode).toBe(200);
+      expect(p1.statusCode).toBe(201);
+      const solePersonId = p1.json<{ id: string }>().id;
 
       const r2 = await rowCappedApp.inject({
         method: 'PUT',
@@ -1741,6 +1770,25 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       });
       expect(r2.statusCode).toBe(400);
       expect(r2.json<{ error: string }>().error).toMatch(/distinct roles/i);
+
+      // Renaming the sole holder of a role while at maxRoles must succeed (net distinct roles unchanged)
+      const renameRes = await rowCappedApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${solePersonId}`,
+        headers: { cookie: capCookie },
+        payload: { role: 'RenamedRoleA' },
+      });
+      expect(renameRes.statusCode).toBe(200);
+
+      // Changing a person whose current role is still held elsewhere to a brand-new role at the cap still fails
+      const sharedHolder = sandboxSnap.people[0]!;
+      const sharedRenameRes = await rowCappedApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${sharedHolder.id}`,
+        headers: { cookie: capCookie },
+        payload: { role: 'BrandNewRoleC' },
+      });
+      expect(sharedRenameRes.statusCode).toBe(400);
     } finally {
       await rowCappedApp.close();
     }

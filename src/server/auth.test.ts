@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createAdminSessionToken,
   isSameOriginRequest,
+  rateLimitKeyFromIp,
   resolveClientIp,
   SlidingWindowRateLimiter,
   verifyAdminPassword,
@@ -120,7 +121,7 @@ describe('admin auth helpers', () => {
     expect(limiter.check('1.2.3.4', 12_000).allowed).toBe(true);
   });
 
-  it('never evicts actively rate-limited keys under single-hit key churn and fails closed when saturated', () => {
+  it('protects blocked keys from single-hit churn without locking out unseen clients when all slots hold blocks', () => {
     const limiter = new SlidingWindowRateLimiter({ maxRequests: 2, windowMs: 10_000, maxKeys: 3 });
     expect(limiter.check('attacker', 1000).allowed).toBe(true);
     expect(limiter.check('attacker', 1100).allowed).toBe(true);
@@ -130,21 +131,32 @@ describe('admin auth helpers', () => {
     for (let i = 0; i < 20; i++) {
       expect(limiter.check(`churn-${i}`, 1500 + i).allowed).toBe(true);
     }
-    // Blocked attacker MUST remain blocked!
+    // Blocked attacker MUST remain blocked under single-hit churn
     expect(limiter.check('attacker', 2000).allowed).toBe(false);
 
-    // When every slot in maxKeys is occupied by a blocked key, new keys fail closed rather than evicting a blocked key
+    // When every slot in maxKeys holds a blocked key, an unseen client is admitted by evicting
+    // the soonest-expiring block (bot-1) rather than globally 429-locking out legitimate users.
     const tiny = new SlidingWindowRateLimiter({ maxRequests: 2, windowMs: 10_000, maxKeys: 2 });
     tiny.check('bot-1', 1000);
     tiny.check('bot-1', 1100);
     expect(tiny.check('bot-1', 1200).allowed).toBe(false);
-    tiny.check('bot-2', 1000);
-    tiny.check('bot-2', 1100);
-    expect(tiny.check('bot-2', 1200).allowed).toBe(false);
+    tiny.check('bot-2', 2000);
+    tiny.check('bot-2', 2100);
+    expect(tiny.check('bot-2', 2200).allowed).toBe(false);
 
-    expect(tiny.check('bot-3', 1300).allowed).toBe(false);
-    expect(tiny.check('bot-1', 1400).allowed).toBe(false);
-    expect(tiny.check('bot-2', 1400).allowed).toBe(false);
+    expect(tiny.check('admin-ip', 2500).allowed).toBe(true);
+    expect(tiny.check('bot-2', 2600).allowed).toBe(false);
+  });
+
+  it('groups IPv6 rate-limit keys by /64 subnet and canonicalizes IPv4-mapped IPv6 addresses', () => {
+    expect(rateLimitKeyFromIp('2001:db8:abcd:12::1')).toBe('2001:db8:abcd:12::/64');
+    expect(rateLimitKeyFromIp('2001:0db8:ABCD:0012:dead:beef:cafe:9999')).toBe(
+      '2001:db8:abcd:12::/64',
+    );
+    expect(rateLimitKeyFromIp('2001:db8:abcd:13::1')).toBe('2001:db8:abcd:13::/64');
+    expect(rateLimitKeyFromIp('::ffff:198.51.100.42')).toBe('198.51.100.42');
+    expect(rateLimitKeyFromIp('::ffff:c633:642a')).toBe('198.51.100.42');
+    expect(rateLimitKeyFromIp('198.51.100.42')).toBe('198.51.100.42');
   });
 
   it('resolves CF-Connecting-IP only when immediate peer matches trustProxy and header is a single valid IP', () => {
