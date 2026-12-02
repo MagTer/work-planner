@@ -375,7 +375,6 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
   }
   const rawPeople: RawPerson[] = [];
   const seenNames = new Set<string>();
-  const seenRoles = new Set<string>();
   const seenVacTeams = new Set<string>();
   let totalMemberships = 0;
   for (const r of rowNumbers(vac, headerRow + 1)) {
@@ -395,11 +394,6 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     const teamText = str(getCell(vac, r, 2));
     const role = str(getCell(vac, r, 3));
     if (!role) warn(ctx, { code: 'person_without_role', sheet: SHEETS.vacations, row: r });
-    const resolvedRole = (role ?? 'Unknown').slice(0, 80);
-    seenRoles.add(resolvedRole);
-    if (seenRoles.size > IMPORT_LIMITS.maxRoles) {
-      throw new ImportError('too_many_roles', `More than ${IMPORT_LIMITS.maxRoles} distinct roles`);
-    }
     // Unique per person: "Alpha / Alpha" is one membership (person_teams is keyed on it).
     const personTeamList: string[] = [];
     if (teamText) {
@@ -425,7 +419,7 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     rawPeople.push({
       name,
       teams: personTeamList,
-      role: resolvedRole,
+      role: role ?? 'Unknown',
       manager: str(getCell(vac, r, 4))?.slice(0, 120) ?? null,
       row: r,
     });
@@ -574,15 +568,24 @@ export function importTeamPlanning(wb: Workbook, options: ImportOptions): Import
     warn(ctx, { code: 'min_devs_defaulted', count: rotationOrder.length });
   }
 
-  const people: ImportPlan['people'] = rawPeople.map((p) => ({
-    displayName: nameOut(p.name),
-    // Roles pass the anonymizer too: a role cell can hold a name ("Assistant to …"), and only
-    // team names were exempted by the operator (eighth PR #7 review).
-    role: textOut(p.role)!,
-    managerName: p.manager ? nameOut(p.manager) : null,
-    calendarCode: OPERATIONS_CALENDAR.code,
-    teams: p.teams.map((t) => ({ name: teamOut(t)!, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),
-  }));
+  const seenRoles = new Set<string>();
+  const people: ImportPlan['people'] = rawPeople.map((p) => {
+    // Roles pass the anonymizer BEFORE any 80-char width cut: a role cell can hold a name
+    // ("Assistant to …"), and cutting first would split a name part straddling index 80 and
+    // leave the fragment un-anonymized (eighth PR #7 review; PR #18 review, work-planner:ADR-002).
+    const outRole = textOut(p.role)!;
+    seenRoles.add(outRole.slice(0, 80));
+    if (seenRoles.size > IMPORT_LIMITS.maxRoles) {
+      throw new ImportError('too_many_roles', `More than ${IMPORT_LIMITS.maxRoles} distinct roles`);
+    }
+    return {
+      displayName: nameOut(p.name),
+      role: outRole,
+      managerName: p.manager ? nameOut(p.manager) : null,
+      calendarCode: OPERATIONS_CALENDAR.code,
+      teams: p.teams.map((t) => ({ name: teamOut(t)!, weight: Math.round((1 / p.teams.length) * 1e6) / 1e6 })),
+    };
+  });
   if (people.length) warn(ctx, { code: 'no_country_column', sheet: SHEETS.vacations, count: people.length });
 
   // ---- Absences ----

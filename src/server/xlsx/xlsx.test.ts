@@ -789,6 +789,24 @@ describe('OWASP resource bounds: memberships, roles, absences, holidays, deploy 
     expectImportError(rawWorkbook({ Vacations: `${VAC_HEADER}${rows}` }), 'too_many_roles');
   });
 
+  it('anonymizes full role text before any 80-char width cut so split name parts cannot leak (work-planner:ADR-002)', () => {
+    // "Astrid" straddles index 80 (62 + 14 = 76..82): slicing before textOut() would leave "Astr".
+    const longRole = `${"X".repeat(62)} Assistant to Astrid Lindqvist`;
+    const rows = [
+      `<row r="6">${inl("A6", "Astrid Lindqvist")}${inl("C6", "Developer")}</row>`,
+      `<row r="7">${inl("A7", "Henrik Berg")}${inl("C7", longRole)}</row>`,
+    ].join('');
+    const plan = importTeamPlanning(
+      readWorkbook(rawWorkbook({ Vacations: `${VAC_HEADER}${rows}` })),
+      { anonymize: true },
+    );
+    const roleOut = plan.people[1]!.role;
+    expect(roleOut.toLowerCase()).not.toContain('astrid');
+    expect(roleOut.toLowerCase()).not.toContain('astr');
+    expect(roleOut.toLowerCase()).not.toContain('lindqvist');
+    expect(roleOut.slice(0, 80).toLowerCase()).not.toContain('astr');
+  });
+
   it('refuses imports exceeding maxMemberships (2,000 people x many teams amplification)', () => {
     const teamList = Array.from({ length: 20 }, (_, i) => `T${i}`).join('/');
     const rows = Array.from({ length: 1300 }, (_, i) =>
