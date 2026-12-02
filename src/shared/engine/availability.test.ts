@@ -242,3 +242,31 @@ describe('dominantAbsence', () => {
     expect(dominantAbsence([holiday])).toBeUndefined();
   });
 });
+
+describe('high-cardinality capacity indexing (OWASP DoS regression)', () => {
+  it('computes 731 days across 2,000 people, 200 roles and 50 teams without O(P*(R+T)*D) blowup', () => {
+    const b = new WorkspaceBuilder();
+    b.calendar('SE', [['2026-12-24', '2026-12-26', 'Christmas']]);
+    for (let t = 0; t < 50; t++) b.team(`team-${t}`);
+    for (let i = 0; i < 2000; i++) {
+      b.person(`p-${i}`, `Role-${i % 200}`, [
+        [`team-${i % 50}`, 0.5],
+        [`team-${(i + 1) % 50}`, 0.5],
+      ]);
+      if (i % 4 === 0) {
+        b.absence(`p-${i}`, '2026-07-06', '2026-07-24', 'confirmed');
+      }
+    }
+    const ws = b.build();
+    const t0 = performance.now();
+    const index = new CapacityIndex(ws);
+    const days = computeDailyCapacity(index, '2026-01-01', '2027-12-31');
+    const elapsedMs = performance.now() - t0;
+
+    expect(days).toHaveLength(730);
+    expect(days[0]!.roles).toHaveLength(200);
+    expect(days[0]!.teams).toHaveLength(50);
+    // Unindexed O(P*(R+T)*D) does ~365M scans (>1,200ms); pre-indexed O((P+R+T)*D) runs in <150ms.
+    expect(elapsedMs).toBeLessThan(350);
+  });
+});

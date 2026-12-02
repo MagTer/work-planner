@@ -770,3 +770,79 @@ describe('thirteenth review of PR #7', () => {
     expect(wb.sheets.get('Demo Schedule')!.maxRow).toBe(2);
   });
 });
+
+describe('OWASP resource bounds: memberships, roles, absences, holidays, deploy slots and planning items', () => {
+  const expectImportError = (wb: Uint8Array, expectedCode: string) => {
+    let caught = 'none';
+    try {
+      importTeamPlanning(readWorkbook(wb), { anonymize: false });
+    } catch (e) {
+      caught = e instanceof ImportError ? e.code : String(e);
+    }
+    expect(caught).toBe(expectedCode);
+  };
+
+  it('refuses imports exceeding maxRoles', () => {
+    const rows = Array.from({ length: 205 }, (_, i) =>
+      `<row r="${6 + i}">${inl(`A${6 + i}`, `Person ${i}`)}${inl(`C${6 + i}`, `UniqueRole ${i}`)}</row>`,
+    ).join('');
+    expectImportError(rawWorkbook({ Vacations: `${VAC_HEADER}${rows}` }), 'too_many_roles');
+  });
+
+  it('refuses imports exceeding maxMemberships (2,000 people x many teams amplification)', () => {
+    const teamList = Array.from({ length: 20 }, (_, i) => `T${i}`).join('/');
+    const rows = Array.from({ length: 1300 }, (_, i) =>
+      `<row r="${6 + i}">${inl(`A${6 + i}`, `Person ${i}`)}${inl(`B${6 + i}`, teamList)}${inl(`C${6 + i}`, 'Developer')}</row>`,
+    ).join('');
+    expectImportError(rawWorkbook({ Vacations: `${VAC_HEADER}${rows}` }), 'too_many_memberships');
+  });
+
+  it('refuses imports exceeding maxAbsences', () => {
+    // 105 non-contiguous dates (every 4 days so weekend bridging never merges) x 200 people = 21,000 absences
+    const dates = Array.from({ length: 105 }, (_, i) => `<c r="${columnLetters(5 + i)}2"><v>${45953 + i * 4}</v></c>`).join('');
+    const marks = Array.from({ length: 105 }, (_, i) => inl(`${columnLetters(5 + i)}ROW`, 'x')).join('');
+    const rows = Array.from({ length: 200 }, (_, p) => {
+      const r = 6 + p;
+      return `<row r="${r}">${inl(`A${r}`, `P${p}`)}${inl(`C${r}`, 'Developer')}${marks.replaceAll('ROW', String(r))}</row>`;
+    }).join('');
+    const wb = rawWorkbook({
+      Vacations: `<row r="2">${dates}</row><row r="5">${inl('A5', 'What/Who')}${inl('B5', 'Team')}${inl('C5', 'Role')}</row>${rows}`,
+    });
+    expectImportError(wb, 'too_many_absences');
+  });
+
+  it('refuses imports exceeding maxHolidayEntries, maxDeploySlots and maxPlanningItems', () => {
+    const holRows = Array.from({ length: 5005 }, (_, i) =>
+      `<row r="${2 + i}"><c r="A${2 + i}"><v>${45958 + i}</v></c>${inl(`B${2 + i}`, `Holiday ${i}`)}</row>`,
+    ).join('');
+    expectImportError(
+      rawWorkbook({
+        Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P1')}${inl('C6', 'Dev')}</row>`,
+        'Public Holidays': `<row r="1">${inl('A1', 'Date')}</row>${holRows}`,
+      }),
+      'too_many_holiday_entries',
+    );
+
+    const depRows = Array.from({ length: 2005 }, (_, i) =>
+      `<row r="${2 + i}"><c r="A${2 + i}"><v>${45958 + i}</v></c>${inl(`B${2 + i}`, 'Deploy')}</row>`,
+    ).join('');
+    expectImportError(
+      rawWorkbook({
+        Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P1')}${inl('C6', 'Dev')}</row>`,
+        'Deploy Schedule': `<row r="1">${inl('A1', 'Date')}${inl('B1', 'Status')}</row>${depRows}`,
+      }),
+      'too_many_deploy_slots',
+    );
+
+    const demoRows = Array.from({ length: 10005 }, (_, i) =>
+      `<row r="${2 + i}"><c r="A${2 + i}"><v>${45958 + (i % 365)}</v></c>${inl(`B${2 + i}`, `Demo ${i}`)}</row>`,
+    ).join('');
+    expectImportError(
+      rawWorkbook({
+        Vacations: `${VAC_HEADER}<row r="6">${inl('A6', 'P1')}${inl('C6', 'Dev')}</row>`,
+        'Demo Schedule': `<row r="1">${inl('A1', 'Date')}</row>${demoRows}`,
+      }),
+      'too_many_planning_items',
+    );
+  });
+});

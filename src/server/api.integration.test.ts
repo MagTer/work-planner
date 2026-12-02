@@ -1589,4 +1589,160 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     expect(canonicalAfter.planningItems).toHaveLength(canonicalBefore.planningItems.length);
     expect(canonicalAfter.deploySlots).toHaveLength(canonicalBefore.deploySlots.length);
   });
+
+  it('hardens cache headers on exports, rate-limits expensive read/preview endpoints, and honors CF-Connecting-IP only behind trusted proxies', async () => {
+    const hardenedApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+      sessionSecret: 'integration-session-secret-at-least-16!',
+      trustProxy: 'loopback, uniquelocal',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      rateLimits: {
+        loginMaxPerWindow: 2,
+        readMaxPerWindow: 3,
+        writeMaxPerWindow: 50,
+        exportMaxPerWindow: 10,
+      },
+    } as Parameters<typeof buildApp>[0]);
+
+    try {
+      // #1: GET /api/export.xlsx and /api/export.json and /api/workspace prevent Cloudflare/browser caching
+      const xlsxRes = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/export.xlsx',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.10' },
+      });
+      expect(xlsxRes.statusCode).toBe(200);
+      expect(xlsxRes.headers['cache-control']).toBe('private, no-store');
+      expect(String(xlsxRes.headers.vary)).toContain('Cookie');
+
+      const jsonRes = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/export.json',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.10' },
+      });
+      expect(jsonRes.statusCode).toBe(200);
+      expect(jsonRes.headers['cache-control']).toBe('private, no-store');
+      expect(String(jsonRes.headers.vary)).toContain('Cookie');
+
+      // #2: Expensive read/compute endpoints enforce readMaxPerWindow per client IP
+      for (const url of [
+        '/api/workspace',
+        '/api/capacity?from=2026-12-01&to=2026-12-14',
+        '/api/findings?from=2026-12-01&to=2026-12-14',
+      ]) {
+        const ok = await hardenedApp.inject({
+          method: 'GET',
+          url,
+          remoteAddress: '10.42.0.10',
+          headers: { 'cf-connecting-ip': '198.51.100.20' },
+        });
+        expect(ok.statusCode).toBe(200);
+      }
+      const readThrottled = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/capacity?from=2026-12-01&to=2026-12-14',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.20' },
+      });
+      expect(readThrottled.statusCode).toBe(429);
+      expect(readThrottled.headers['retry-after']).toBeTruthy();
+
+      // #4: Another visitor behind the same internal gateway IP (10.42.0.10) with a different CF-Connecting-IP is NOT throttled!
+      const otherVisitor = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/capacity?from=2026-12-01&to=2026-12-14',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.21' },
+      });
+      expect(otherVisitor.statusCode).toBe(200);
+
+      // #4: Direct untrusted public peer spoofing CF-Connecting-IP cannot bypass loginLimiter
+      for (let i = 0; i < 2; i++) {
+        const bad = await hardenedApp.inject({
+          method: 'POST',
+          url: '/api/admin/login',
+          remoteAddress: '203.0.113.88',
+          headers: { 'cf-connecting-ip': `198.51.100.${50 + i}` },
+          payload: { password: 'wrong-password-attempt' },
+        });
+        expect(bad.statusCode).toBe(401);
+      }
+      const spoofBlocked = await hardenedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        remoteAddress: '203.0.113.88',
+        headers: { 'cf-connecting-ip': '198.51.100.99' },
+        payload: { password: ADMIN_PASS },
+      });
+      expect(spoofBlocked.statusCode).toBe(429);
+    } finally {
+      await hardenedApp.close();
+    }
+
+    // #2: Per-workspace CRUD row caps reject unbounded entity growth in sandboxes
+    const seedSnap = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const seedRoleCount = new Set([
+      ...seedSnap.people.map((person) => person.role),
+      ...seedSnap.roleCapacityRules.map((rule) => rule.role),
+    ]).size;
+    const maxTeamsCap = seedSnap.teams.length + 1;
+    const maxRolesCap = seedRoleCount + 1;
+
+    const rowCappedApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      workspaceLimits: {
+        maxTeams: maxTeamsCap,
+        maxRoles: maxRolesCap,
+      },
+    });
+    try {
+      const t1 = await rowCappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        payload: { name: 'Cap Team One', shortCode: 'CT1', color: '#2563eb' },
+      });
+      expect(t1.statusCode).toBe(201);
+      const capCookie = extractCookieHeader(t1.headers['set-cookie'], 'wp_sandbox')!;
+
+      const t2 = await rowCappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        headers: { cookie: capCookie },
+        payload: { name: 'Cap Team Two', shortCode: 'CT2', color: '#16a34a' },
+      });
+      expect(t2.statusCode).toBe(400);
+      expect(t2.json<{ error: string }>().error).toMatch(new RegExp(`limit of ${maxTeamsCap} teams`, 'i'));
+
+      const r1 = await rowCappedApp.inject({
+        method: 'PUT',
+        url: '/api/role-rules',
+        headers: { cookie: capCookie },
+        payload: { role: 'BrandNewRoleA', minAvailableWeekdays: 1, minAvailableDeployDays: 1 },
+      });
+      expect(r1.statusCode).toBe(200);
+
+      const r2 = await rowCappedApp.inject({
+        method: 'PUT',
+        url: '/api/role-rules',
+        headers: { cookie: capCookie },
+        payload: { role: 'BrandNewRoleB', minAvailableWeekdays: 1, minAvailableDeployDays: 1 },
+      });
+      expect(r2.statusCode).toBe(400);
+      expect(r2.json<{ error: string }>().error).toMatch(/distinct roles/i);
+    } finally {
+      await rowCappedApp.close();
+    }
+  });
 });
