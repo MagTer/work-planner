@@ -19,7 +19,7 @@ source: "work-planner/docs/planning/archive/2026-12-01-work-planner-design.md wo
 **Amended 2026-12-16: promoted to production.** The operator decided on 2026-12-14 that
 work-planner moves to production (`home-server:LONGHORN-PROD-D7`, "work-planner flyttar till
 prod", in home-server's signed plan `LONGHORN-PROD-DESIGN.md`), so the lab can be switched off
-except for rehearsals (`home-server:ADR-019`, amended the same day). That plan is the "future
+except for rehearsals (`home-server:ADR-019`, amended 2026-12-14). That plan is the "future
 signed plan" this decision asked for, and it was read against home-server's in-force ADRs. The
 move is `home-server:LONGHORN-PROD-U10`, done 2026-12-16: production's own SOPS Secret,
 `clusters/prod/secrets/work-planner.enc.yaml`, encrypted to production's key and to
@@ -29,10 +29,12 @@ a static partition, the lab's data copied by a verified `pg_dump` and checked ta
 `workplanner.ternstrom.net` declared and applied in `terraform/prod/routes.auto.tfvars.json`
 instead of `terraform/lab`; production answered on it the same day. The full-product scope, the
 public policy and every other decision here and in
-`work-planner:ADR-002`..`work-planner:ADR-005` are unchanged. Until this date the decision read
-"exclusively on the lab": the sections below are rewritten for production, and the decision as
-accepted, its rule and its sections word for word, is kept at the end under "As accepted
-2026-11-30", where the "future signed plan" quoted above stands.
+`work-planner:ADR-002`..`work-planner:ADR-005` are unchanged. Until this date the decision kept
+work-planner "exclusively on the home-server lab cluster" (its rule): the sections below are
+rewritten for production, and the decision as accepted, its rule and its Decision, Why and
+Consequences sections word for word, is kept at the end under "As accepted 2026-11-30", where
+the "future signed plan" quoted above stands; the Status text above is the accepted one with
+this amendment added after it.
 
 ## Decision
 
