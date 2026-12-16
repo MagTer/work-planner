@@ -74,7 +74,8 @@ multi-country holiday calendars, and `.xlsx` import/export).
 - **Cluster deployment (`home-server`):** Kubernetes manifests, Longhorn storage, SOPS secrets and
   the `workplanner.ternstrom.net` route live in `MagTer/home-server`, on production since
   2026-12-16 (`clusters/prod/apps/work-planner/`, `terraform/prod/`; `work-planner:ADR-001`,
-  amended for `home-server:LONGHORN-PROD-D7`, carried out by `home-server:LONGHORN-PROD-U10`). Historical
+  amended for `home-server:LONGHORN-PROD-D7`, carried out by `home-server:LONGHORN-PROD-U10`).
+  Historical
   `work-planner:WORK-PLANNER-U8` commits in `MagTer/home-server` (`3edd9e9`, `5073243`, `6c50957`)
   carry the pre-archive trailer `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`, which
   now lives at `docs/planning/archive/2026-12-01-work-planner-design.md`.
