@@ -5,25 +5,29 @@ scope: [work-planner]
 rule: work-planner runs on home-server's production cluster (prod) at workplanner.ternstrom.net, public on ternstrom.net, its Postgres on Longhorn and backed up with production; the lab is not its home. Moving it again needs a signed plan.
 source: "work-planner/docs/planning/archive/2026-12-01-work-planner-design.md work-planner:WORK-PLANNER-D1, work-planner:WORK-PLANNER-D6; amended by home-server/docs/planning/LONGHORN-PROD-DESIGN.md home-server:LONGHORN-PROD-D7"
 ---
-# ADR 001: Full-product showcase running exclusively as a lab PoC
+# ADR 001: Full-product showcase, a lab PoC until 2026-12-16, on production since
+
+*The file keeps its original name, `001-lab-only-poc-lifecycle.md`, so links to it hold; until
+2026-12-16 this title read "Full-product showcase running exclusively as a lab PoC".*
 
 ## Status
 
 **Accepted** 2026-11-30 by the operator in `work-planner:WORK-PLANNER-D1` and
-`work-planner:WORK-PLANNER-D6`; recorded as an ADR on plan closure 2026-12-01.
+`work-planner:WORK-PLANNER-D6`; recorded as an ADR on plan closure 2026-12-01. **Amended**
+2026-12-16, below.
 
 **Amended 2026-12-16: promoted to production.** The operator decided on 2026-12-14 that
 work-planner moves to production (`home-server:LONGHORN-PROD-D7`, "work-planner flyttar till
 prod", in home-server's signed plan `LONGHORN-PROD-DESIGN.md`), so the lab can be switched off
 except for rehearsals (`home-server:ADR-019`, amended the same day). That plan is the "future
 signed plan" this decision asked for, and it was read against home-server's in-force ADRs. The
-move is `home-server:LONGHORN-PROD-U10`: production's own SOPS Secret
-(`clusters/prod/secrets/work-planner.enc.yaml`, encrypted to production's key and home-server's platform
-recipients (ops' key and the offline recovery key), not the lab's, `home-server:ADR-018`),
-the Postgres claim on Longhorn's `longhorn` class instead of a static partition, the lab's data
+move is `home-server:LONGHORN-PROD-U10`, done 2026-12-16: production's own SOPS Secret,
+`clusters/prod/secrets/work-planner.enc.yaml`, encrypted to production's key and to
+home-server's platform recipients, which are ops' key and the offline recovery key, and not to
+the lab's (`home-server:ADR-018`); the Postgres claim on Longhorn's `longhorn` class instead of a static partition, the lab's data
 copied by a verified `pg_dump` and checked table by table, and the route
-`workplanner.ternstrom.net` declared in `terraform/prod/routes.auto.tfvars.json` instead of
-`terraform/lab`. The full-product scope, the public policy and every other decision here and in
+`workplanner.ternstrom.net` declared and applied in `terraform/prod/routes.auto.tfvars.json`
+instead of `terraform/lab`; production answered on it the same day. The full-product scope, the public policy and every other decision here and in
 `work-planner:ADR-002`..`work-planner:ADR-005` are unchanged. Until this date the decision read
 "exclusively on the lab"; the sections below keep that text with the amendment marked.
 
