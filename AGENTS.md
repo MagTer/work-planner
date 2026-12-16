@@ -6,8 +6,9 @@ multi-country holiday calendars, and `.xlsx` import/export).
 
 ## Start here
 
-- **Live PoC:** `https://workplanner.ternstrom.net` (`v0.2.0` on `home-server`'s `lab` cluster,
-  `talos-lab-01`, lab-only PoC per `work-planner:ADR-001`).
+- **Live:** `https://workplanner.ternstrom.net` on `home-server`'s production cluster (`prod`)
+  since 2026-12-16, a lab-only PoC before that (`work-planner:ADR-001`, amended). The running
+  version is the image digest in `home-server`'s `clusters/base/work-planner/app.yaml`.
 - **Decisions & archived plans:** Binding rules live in `docs/decisions/` (`work-planner:ADR-001`..
   `work-planner:ADR-005`). Closed designs, measurements and open inferences live in
   `docs/planning/archive/2026-12-01-work-planner-design.md` (closed 2026-12-01) and
@@ -70,9 +71,11 @@ multi-country holiday calendars, and `.xlsx` import/export).
     `docker run -d --rm --name wp-test-pg -e POSTGRES_USER=work_planner -e POSTGRES_PASSWORD=work_planner -e POSTGRES_DB=work_planner_test -p 127.0.0.1:55432:5432 postgres:16.14-alpine`,
     then
     `TEST_DATABASE_URL=postgres://work_planner:work_planner@127.0.0.1:55432/work_planner_test REQUIRE_DB_TESTS=1 npm test`.
-- **Cluster deployment (`home-server`):** Kubernetes manifests, Talos storage, SOPS secrets and
-  the `workplanner.ternstrom.net` route live in `MagTer/home-server` (lab-only PoC per
-  `work-planner:ADR-001`; `clusters/prod/` and `terraform/prod/` stay untouched). Historical
+- **Cluster deployment (`home-server`):** Kubernetes manifests, Longhorn storage, SOPS secrets and
+  the `workplanner.ternstrom.net` route live in `MagTer/home-server`, on production since
+  2026-12-16 (`clusters/prod/apps/work-planner/`, `terraform/prod/`; `work-planner:ADR-001`,
+  amended for `home-server:LONGHORN-PROD-D7`, carried out by `home-server:LONGHORN-PROD-U10`).
+  Historical
   `work-planner:WORK-PLANNER-U8` commits in `MagTer/home-server` (`3edd9e9`, `5073243`, `6c50957`)
   carry the pre-archive trailer `Plan: work-planner/docs/planning/WORK-PLANNER-DESIGN.md`, which
   now lives at `docs/planning/archive/2026-12-01-work-planner-design.md`.
