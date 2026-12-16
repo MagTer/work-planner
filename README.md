@@ -8,8 +8,8 @@ depends_on: []
 # work-planner
 
 Annual wheel (*årshjul*) and operational team, deploy and vacation planning web application
-replacing `Team Planning.xlsx`, built in TypeScript + PostgreSQL and deployed as a lab PoC at
-`https://workplanner.ternstrom.net` (`work-planner:ADR-001`).
+replacing `Team Planning.xlsx`, built in TypeScript + PostgreSQL and deployed on the home-server production cluster at
+`https://workplanner.ternstrom.net` (`work-planner:ADR-001`; a lab PoC until 2026-12-16).
 
 - **Architecture decisions:** [`docs/decisions/`](./docs/decisions/) (`work-planner:ADR-001`..`work-planner:ADR-004`).
 - **Archived design & build record:** [`docs/planning/archive/2026-12-01-work-planner-design.md`](./docs/planning/archive/2026-12-01-work-planner-design.md) (`key: WORK-PLANNER`, closed 2026-12-01).
