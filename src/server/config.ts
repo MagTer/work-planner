@@ -9,7 +9,10 @@ const envSchema = z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
     DATABASE_URL: z.string().min(1).optional(),
-    WORKPLANNER_ADMIN_PASSWORD: z.string().min(16).max(256).optional(),
+    // No minimum length beyond non-empty: the operator decided on 2026-12-18 that a password
+    // strength rule does not belong in a proof of concept. Reconsider a minimum if the product
+    // stops being one. The upper bound stays because it bounds what the KDF hashes (auth.ts).
+    WORKPLANNER_ADMIN_PASSWORD: z.string().min(1).max(256).optional(),
     WORKPLANNER_SESSION_SECRET: z.string().min(16).max(256).optional(),
     TRUST_PROXY: z.string().default('loopback, uniquelocal'),
     SANDBOX_TTL_HOURS: z.coerce.number().positive().max(168).default(24),

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Evaluation, LeadCandidate, WorkspaceSnapshot } from '../shared/index.js';
 import { buildApp } from './app.js';
+import { loadConfig } from './config.js';
 import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { workspaces } from './db/schema.js';
@@ -585,6 +586,35 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       payload: { password: ADMIN_PASS },
     });
     expect(throttled.statusCode).toBe(429);
+  });
+
+  it('lets a short admin password from production config log in', async () => {
+    // No minimum length beyond non-empty (operator's decision of 2026-12-18, proof of concept):
+    // the configured value must survive loadConfig and unlock the admin session end to end.
+    const config = loadConfig({
+      NODE_ENV: 'production',
+      WORKPLANNER_ADMIN_PASSWORD: 'pw',
+      WORKPLANNER_SESSION_SECRET: 'session-secret-at-least-16!',
+    });
+    const shortApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: config.WORKPLANNER_ADMIN_PASSWORD,
+      sessionSecret: config.WORKPLANNER_SESSION_SECRET,
+    });
+    try {
+      const login = await shortApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: 'pw' },
+      });
+      expect(login.statusCode).toBe(200);
+      expect(extractCookieHeader(login.headers['set-cookie'], 'wp_admin')).toBeDefined();
+    } finally {
+      await shortApp.close();
+    }
   });
 
   it('guards against empty PATCH, default clobbering, concurrent reset, CSRF Origin, and X-Forwarded-For spoofing', async () => {

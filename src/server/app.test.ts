@@ -15,8 +15,19 @@ describe('server config', () => {
     expect(() => loadConfig({ PORT: '70000' })).toThrow();
   });
 
-  it('enforces >=16 character admin password floor and requires session secret in production', () => {
-    expect(() => loadConfig({ WORKPLANNER_ADMIN_PASSWORD: 'too-short-12345' })).toThrow();
+  it('accepts a short admin password, rejects an empty or oversized one, and requires session secret in production', () => {
+    // No minimum beyond non-empty: the operator's decision of 2026-12-18 while this is a proof of
+    // concept (see the comment on WORKPLANNER_ADMIN_PASSWORD in config.ts).
+    expect(loadConfig({ WORKPLANNER_ADMIN_PASSWORD: 'pw' }).WORKPLANNER_ADMIN_PASSWORD).toBe('pw');
+    expect(
+      loadConfig({
+        NODE_ENV: 'production',
+        WORKPLANNER_ADMIN_PASSWORD: 'pw',
+        WORKPLANNER_SESSION_SECRET: 'session-secret-at-least-16!',
+      }).WORKPLANNER_ADMIN_PASSWORD,
+    ).toBe('pw');
+    expect(() => loadConfig({ WORKPLANNER_ADMIN_PASSWORD: '' })).toThrow();
+    expect(() => loadConfig({ WORKPLANNER_ADMIN_PASSWORD: 'a'.repeat(257) })).toThrow();
     expect(() =>
       loadConfig({
         NODE_ENV: 'production',
