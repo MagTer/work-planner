@@ -12,9 +12,18 @@ const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const MAX_PASSWORD_BYTES = 256;
 const SCRYPT_KEYLEN = 32;
 const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 } as const;
-const MAX_INFLIGHT_SCRYPT = 32;
+export const MAX_INFLIGHT_SCRYPT = 32;
 
 let inflightScrypt = 0;
+
+// Thrown when every password check slot is taken and the candidate was never compared. A busy
+// server must not answer like a wrong password: the login route maps this to 503 + Retry-After.
+export class AdminPasswordCheckBusyError extends Error {
+  constructor() {
+    super('Admin password check capacity exhausted');
+    this.name = 'AdminPasswordCheckBusyError';
+  }
+}
 let cachedConfiguredKey: { cacheId: string; promise: Promise<Buffer> } | null = null;
 
 function sha256(value: string): Buffer {
@@ -63,7 +72,7 @@ export async function verifyAdminPassword(
     return false;
   }
   if (inflightScrypt >= MAX_INFLIGHT_SCRYPT) {
-    return false;
+    throw new AdminPasswordCheckBusyError();
   }
 
   const saltSeed =

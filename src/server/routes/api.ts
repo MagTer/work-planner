@@ -48,6 +48,7 @@ import {
 } from '../../shared/index.js';
 import {
   ADMIN_COOKIE_NAME,
+  AdminPasswordCheckBusyError,
   compileTrustProxy,
   createAdminSessionToken,
   isSameOriginRequest,
@@ -495,7 +496,16 @@ export function registerApiRoutes(
 
     try {
       const { password } = loginBodySchema.parse(request.body);
-      if (!(await verifyAdminPassword(password, options.adminPassword, options.sessionSecret))) {
+      let valid: boolean;
+      try {
+        valid = await verifyAdminPassword(password, options.adminPassword, options.sessionSecret);
+      } catch (err) {
+        if (!(err instanceof AdminPasswordCheckBusyError)) throw err;
+        // The password was never compared: say so, so the right password is not read as wrong.
+        reply.header('Retry-After', '1');
+        return reply.code(503).send({ error: 'Login temporarily unavailable, try again' });
+      }
+      if (!valid) {
         return reply.code(401).send({ error: 'Invalid credentials' });
       }
 

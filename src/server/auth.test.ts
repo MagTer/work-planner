@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   createAdminSessionToken,
+  AdminPasswordCheckBusyError,
   isSameOriginRequest,
+  MAX_INFLIGHT_SCRYPT,
   rateLimitKeyFromIp,
   resolveClientIp,
   SlidingWindowRateLimiter,
@@ -33,6 +35,19 @@ describe('admin auth helpers', () => {
         'secret-pass',
       ),
     ).toBe(false);
+  });
+
+  it('refuses to answer, rather than answering false, when every password check slot is busy', async () => {
+    // A false here reads as "wrong password" to the login route: when the check was not
+    // performed, the caller must be able to tell (review of pull request 23, 2026-12-18).
+    const saturating = Array.from({ length: MAX_INFLIGHT_SCRYPT }, (_, i) =>
+      verifyAdminPassword(`wrong-${i}`, 'secret-pass'),
+    );
+    await expect(verifyAdminPassword('secret-pass', 'secret-pass')).rejects.toBeInstanceOf(
+      AdminPasswordCheckBusyError,
+    );
+    expect(await Promise.all(saturating)).toEqual(saturating.map(() => false));
+    expect(await verifyAdminPassword('secret-pass', 'secret-pass')).toBe(true);
   });
 
   it('signs and verifies admin tokens with expiry, tamper, and password-rotation checks', () => {

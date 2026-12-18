@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Evaluation, LeadCandidate, WorkspaceSnapshot } from '../shared/index.js';
 import { buildApp } from './app.js';
+import { MAX_INFLIGHT_SCRYPT, verifyAdminPassword } from './auth.js';
 import { loadConfig } from './config.js';
 import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
@@ -638,6 +639,39 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
       expect(login.statusCode).toBe(200);
     } finally {
       await longApp.close();
+    }
+  });
+
+  it('answers 503 with Retry-After, never 401, when the password check could not run', async () => {
+    const busyApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+    });
+    const saturating = Array.from({ length: MAX_INFLIGHT_SCRYPT }, (_, i) =>
+      verifyAdminPassword(`wrong-${i}`, ADMIN_PASS),
+    );
+    try {
+      const busy = await busyApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: ADMIN_PASS },
+      });
+      expect(busy.statusCode).toBe(503);
+      expect(busy.headers['retry-after']).toBe('1');
+      expect(busy.headers['set-cookie']).toBeUndefined();
+      await Promise.all(saturating);
+      const login = await busyApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: ADMIN_PASS },
+      });
+      expect(login.statusCode).toBe(200);
+    } finally {
+      await Promise.allSettled(saturating);
+      await busyApp.close();
     }
   });
 
