@@ -51,6 +51,7 @@ import {
   compileTrustProxy,
   createAdminSessionToken,
   isSameOriginRequest,
+  MAX_PASSWORD_BYTES,
   rateLimitKeyFromIp,
   resolveClientIp,
   SANDBOX_COOKIE_NAME,
@@ -141,7 +142,13 @@ interface WriteContext {
 
 const idParamSchema = z.object({ id: uuidSchema });
 
-const loginBodySchema = z.object({ password: z.string().min(1).max(256) });
+// Counted in UTF-8 bytes, the unit of the startup bound and of the hash bound (auth.ts).
+const loginBodySchema = z.object({
+  password: z
+    .string()
+    .min(1)
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_PASSWORD_BYTES),
+});
 
 const dateRangeQuerySchema = z.object({
   from: isoDateSchema.optional(),

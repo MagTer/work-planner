@@ -28,6 +28,12 @@ describe('server config', () => {
     ).toBe('pw');
     expect(() => loadConfig({ WORKPLANNER_ADMIN_PASSWORD: '' })).toThrow();
     expect(() => loadConfig({ WORKPLANNER_ADMIN_PASSWORD: 'a'.repeat(257) })).toThrow();
+    // The bound is in UTF-8 bytes, the unit verifyAdminPassword hashes: a password that passes
+    // startup must never fail every login for its length. 'ä' is two bytes.
+    expect(() => loadConfig({ WORKPLANNER_ADMIN_PASSWORD: 'ä'.repeat(129) })).toThrow(/256 bytes/);
+    expect(loadConfig({ WORKPLANNER_ADMIN_PASSWORD: 'ä'.repeat(128) }).WORKPLANNER_ADMIN_PASSWORD).toBe(
+      'ä'.repeat(128),
+    );
     expect(() =>
       loadConfig({
         NODE_ENV: 'production',

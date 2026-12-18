@@ -6,7 +6,10 @@ export const ADMIN_COOKIE_NAME = 'wp_admin';
 export const SANDBOX_COOKIE_NAME = 'wp_sandbox';
 
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const MAX_PASSWORD_BYTES = 256;
+// The admin password bound, in UTF-8 bytes. One definition: config.ts refuses a longer
+// configured password at startup and the login body schema refuses a longer candidate, both in
+// this unit, so no password that passes startup can fail every login for its length.
+export const MAX_PASSWORD_BYTES = 256;
 const SCRYPT_KEYLEN = 32;
 const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 } as const;
 const MAX_INFLIGHT_SCRYPT = 32;

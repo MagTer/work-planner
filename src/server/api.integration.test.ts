@@ -617,6 +617,30 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     }
   });
 
+  it('lets the longest admin password startup accepts log in, counted in bytes', async () => {
+    // 128 two-byte letters are 256 UTF-8 bytes: the largest password loadConfig accepts must
+    // also pass the login body schema and the hash bound in verifyAdminPassword.
+    const longPassword = 'ä'.repeat(128);
+    const config = loadConfig({ WORKPLANNER_ADMIN_PASSWORD: longPassword });
+    const longApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: config.WORKPLANNER_ADMIN_PASSWORD,
+    });
+    try {
+      const login = await longApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: longPassword },
+      });
+      expect(login.statusCode).toBe(200);
+    } finally {
+      await longApp.close();
+    }
+  });
+
   it('guards against empty PATCH, default clobbering, concurrent reset, CSRF Origin, and X-Forwarded-For spoofing', async () => {
     const isolatedApp = buildApp({
       logger: false,
