@@ -97,6 +97,7 @@ export interface WorkspaceLimits {
   maxTeams: number;
   maxPeople: number;
   maxRoles: number;
+  maxMemberships: number;
   maxCalendars: number;
   maxHolidayEntries: number;
   maxAbsences: number;
@@ -108,6 +109,7 @@ export const DEFAULT_WORKSPACE_LIMITS: WorkspaceLimits = {
   maxTeams: IMPORT_LIMITS.maxTeams,
   maxPeople: IMPORT_LIMITS.maxPeople,
   maxRoles: IMPORT_LIMITS.maxRoles,
+  maxMemberships: IMPORT_LIMITS.maxMemberships,
   maxCalendars: 50,
   maxHolidayEntries: IMPORT_LIMITS.maxHolidayEntries,
   maxAbsences: IMPORT_LIMITS.maxAbsences,
@@ -368,6 +370,32 @@ export function registerApiRoutes(
       .from(workspaces)
       .where(eq(workspaces.id, workspaceId))
       .for('no key update');
+  }
+
+  // Caller holds the workspace lock (lockWorkspaceForCount). Counts every person_teams row in
+  // the workspace except the person whose list is being replaced, plus the incoming list.
+  async function assertMembershipsWithinWorkspaceLimit(
+    tx: AppDatabase,
+    workspaceId: string,
+    incoming: number,
+    replacingPersonId?: string,
+  ): Promise<void> {
+    if (incoming === 0) return;
+    const [row] = await tx
+      .select({ total: count() })
+      .from(personTeams)
+      .innerJoin(people, eq(personTeams.personId, people.id))
+      .where(
+        replacingPersonId === undefined
+          ? eq(people.workspaceId, workspaceId)
+          : and(eq(people.workspaceId, workspaceId), ne(personTeams.personId, replacingPersonId)),
+      );
+    if ((row?.total ?? 0) + incoming > limits.maxMemberships) {
+      throw new ApiHttpError(
+        400,
+        `Workspace limit of ${limits.maxMemberships} team memberships reached`,
+      );
+    }
   }
 
   async function assertRoleWithinWorkspaceLimit(
@@ -766,6 +794,7 @@ export function registerApiRoutes(
           throw new ApiHttpError(400, `Workspace limit of ${limits.maxPeople} people reached`);
         }
         await assertRoleWithinWorkspaceLimit(tx, ctx.workspace.id, body.role);
+        await assertMembershipsWithinWorkspaceLimit(tx, ctx.workspace.id, remappedTeams.length);
 
         const [person] = await tx
           .insert(people)
@@ -852,7 +881,7 @@ export function registerApiRoutes(
       }
 
       const updated = await db.transaction(async (tx) => {
-        if (body.role !== undefined) {
+        if (body.role !== undefined || remappedTeams !== undefined) {
           await lockWorkspaceForCount(tx, ctx.workspace.id);
         }
         const [existing] = await tx
@@ -888,6 +917,12 @@ export function registerApiRoutes(
 
         let teamList: Array<{ teamId: string; weight: number }>;
         if (remappedTeams !== undefined) {
+          await assertMembershipsWithinWorkspaceLimit(
+            tx,
+            ctx.workspace.id,
+            remappedTeams.length,
+            targetId,
+          );
           await tx.delete(personTeams).where(eq(personTeams.personId, targetId));
           if (remappedTeams.length > 0) {
             await tx.insert(personTeams).values(

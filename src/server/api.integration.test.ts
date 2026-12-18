@@ -675,6 +675,85 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     }
   });
 
+  it('caps team memberships per workspace on person create and on a team-list edit', async () => {
+    const seedSnap = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const seedMemberships = seedSnap.people.reduce((sum, p) => sum + p.teams.length, 0);
+    const teamA = seedSnap.teams[0]!.id;
+    const calId = seedSnap.calendars[0]!.id;
+    // Room for exactly one more membership than the seed holds.
+    const capApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      workspaceLimits: { maxMemberships: seedMemberships + 1 },
+    });
+    try {
+      const p1 = await capApp.inject({
+        method: 'POST',
+        url: '/api/people',
+        payload: {
+          displayName: 'Member Cap One',
+          role: seedSnap.people[0]!.role,
+          calendarId: calId,
+          active: true,
+          teams: [{ teamId: teamA, weight: 1 }],
+        },
+      });
+      expect(p1.statusCode).toBe(201);
+      const cookie = extractCookieHeader(p1.headers['set-cookie'], 'wp_sandbox')!;
+      const sandbox = (
+        await capApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+      ).json<WorkspaceSnapshot>();
+      const sTeamA = sandbox.teams.find((t) => t.name === seedSnap.teams[0]!.name)!.id;
+      const sTeamB = sandbox.teams.find((t) => t.name === seedSnap.teams[1]!.name)!.id;
+      const sCal = sandbox.calendars[0]!.id;
+      const createdId = sandbox.people.find((p) => p.displayName === 'Member Cap One')!.id;
+
+      const p2 = await capApp.inject({
+        method: 'POST',
+        url: '/api/people',
+        headers: { cookie },
+        payload: {
+          displayName: 'Member Cap Two',
+          role: seedSnap.people[0]!.role,
+          calendarId: sCal,
+          active: true,
+          teams: [{ teamId: sTeamA, weight: 1 }],
+        },
+      });
+      expect(p2.statusCode).toBe(400);
+      expect(p2.json<{ error: string }>().error).toMatch(/team memberships/i);
+
+      // Replacing a person's list counts the new list instead of the old one: same size passes,
+      // one more fails.
+      const swap = await capApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${createdId}`,
+        headers: { cookie },
+        payload: { teams: [{ teamId: sTeamB, weight: 1 }] },
+      });
+      expect(swap.statusCode).toBe(200);
+      const grow = await capApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${createdId}`,
+        headers: { cookie },
+        payload: {
+          teams: [
+            { teamId: sTeamA, weight: 0.5 },
+            { teamId: sTeamB, weight: 0.5 },
+          ],
+        },
+      });
+      expect(grow.statusCode).toBe(400);
+      expect(grow.json<{ error: string }>().error).toMatch(/team memberships/i);
+    } finally {
+      await capApp.close();
+    }
+  });
+
   it('guards against empty PATCH, default clobbering, concurrent reset, CSRF Origin, and X-Forwarded-For spoofing', async () => {
     const isolatedApp = buildApp({
       logger: false,

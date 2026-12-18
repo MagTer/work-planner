@@ -56,7 +56,7 @@ multi-country holiday calendars, and `.xlsx` import/export).
   - Client mutations serialize through `useWrite()` (refetching `workspace` before invalidating
     dependent queries after a sandbox-forking write).
   - Server-side concurrent write locks in PostgreSQL: workspace-capped creates,
-    `PUT /api/role-rules`, and `PATCH /api/people/:id` role changes lock `workspaces`
+    `PUT /api/role-rules`, and `PATCH /api/people/:id` role or team-list changes lock `workspaces`
     (`FOR NO KEY UPDATE`); `POST /api/absences/paint` locks `workspaces` (`FOR NO KEY UPDATE`)
     then the target `people` row (`FOR UPDATE`); `POST /api/deploy-slots/rotation/apply` locks
     workspace `deploy_slots` (`ORDER BY id FOR UPDATE`); `POST /api/planning-items/bootstrap/apply`
