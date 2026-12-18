@@ -1819,7 +1819,10 @@ export function registerApiRoutes(
         // planned from an earlier read, a slot edited concurrently would be judged "unchanged"
         // from stale data and skipped, or its lead kept or cleared on the wrong basis.
         // Measured: the integration test with a held row lock failed before this (2026-11-30).
+        // The workspace row is locked before the slots, the order every other path that locks
+        // both takes (bootstrap apply, capped creates, import commit, workspace deletion).
         const changes = await db.transaction(async (tx) => {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
           await tx
             .select({ id: deploySlots.id })
             .from(deploySlots)

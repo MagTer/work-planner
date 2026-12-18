@@ -1246,6 +1246,41 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     ).json<WorkspaceSnapshot>();
     // Apply must have seen the edit and put the slot back on the rotation's team.
     expect(after.deploySlots.find((s) => s.id === target.id)!.leadTeamId).toBe(plannedTeamId);
+
+    // Apply takes the workspace lock before the slots, the order every path that locks both
+    // follows (AGENTS.md): while another transaction holds the workspace row, apply waits.
+    const workspaceId = target.workspaceId;
+    let releaseWorkspace!: () => void;
+    const workspaceGate = new Promise<void>((r) => {
+      releaseWorkspace = r;
+    });
+    let workspaceLocked!: () => void;
+    const workspaceLockTaken = new Promise<void>((r) => {
+      workspaceLocked = r;
+    });
+    const workspaceHolder = dbHandle.sql.begin(async (tx) => {
+      await tx`SELECT id FROM workspaces WHERE id = ${workspaceId} FOR NO KEY UPDATE`;
+      workspaceLocked();
+      await workspaceGate;
+    });
+    await workspaceLockTaken;
+    let thirdDone = false;
+    const third = app
+      .inject({
+        method: 'POST',
+        url: '/api/deploy-slots/rotation/apply',
+        headers: { cookie },
+        payload: { anchorSlotId: target.id, teamId: plannedTeamId },
+      })
+      .then((res) => {
+        thirdDone = true;
+        return res;
+      });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(thirdDone).toBe(false);
+    releaseWorkspace();
+    await workspaceHolder;
+    expect((await third).statusCode).toBe(200);
   });
 
   it('imports Team Planning workbooks with forced anonymization into a sandbox and exports them back (work-planner:WORK-PLANNER-U4)', async () => {
