@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Evaluation, LeadCandidate, WorkspaceSnapshot } from '../shared/index.js';
 import { buildApp } from './app.js';
+import { MAX_INFLIGHT_SCRYPT, verifyAdminPassword } from './auth.js';
+import { loadConfig } from './config.js';
 import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { workspaces } from './db/schema.js';
@@ -587,6 +589,171 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     expect(throttled.statusCode).toBe(429);
   });
 
+  it('lets a short admin password from production config log in', async () => {
+    // No minimum length beyond non-empty (operator's decision of 2026-12-18, proof of concept):
+    // the configured value must survive loadConfig and unlock the admin session end to end.
+    const config = loadConfig({
+      NODE_ENV: 'production',
+      WORKPLANNER_ADMIN_PASSWORD: 'pw',
+      WORKPLANNER_SESSION_SECRET: 'session-secret-at-least-16!',
+    });
+    const shortApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: config.WORKPLANNER_ADMIN_PASSWORD,
+      sessionSecret: config.WORKPLANNER_SESSION_SECRET,
+    });
+    try {
+      const login = await shortApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: 'pw' },
+      });
+      expect(login.statusCode).toBe(200);
+      expect(extractCookieHeader(login.headers['set-cookie'], 'wp_admin')).toBeDefined();
+    } finally {
+      await shortApp.close();
+    }
+  });
+
+  it('lets the longest admin password startup accepts log in, counted in bytes', async () => {
+    // 128 two-byte letters are 256 UTF-8 bytes: the largest password loadConfig accepts must
+    // also pass the login body schema and the hash bound in verifyAdminPassword.
+    const longPassword = 'ä'.repeat(128);
+    const config = loadConfig({ WORKPLANNER_ADMIN_PASSWORD: longPassword });
+    const longApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: config.WORKPLANNER_ADMIN_PASSWORD,
+    });
+    try {
+      const login = await longApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: longPassword },
+      });
+      expect(login.statusCode).toBe(200);
+    } finally {
+      await longApp.close();
+    }
+  });
+
+  it('answers 503 with Retry-After, never 401, when the password check could not run', async () => {
+    const busyApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+    });
+    const saturating = Array.from({ length: MAX_INFLIGHT_SCRYPT }, (_, i) =>
+      verifyAdminPassword(`wrong-${i}`, ADMIN_PASS),
+    );
+    try {
+      const busy = await busyApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: ADMIN_PASS },
+      });
+      expect(busy.statusCode).toBe(503);
+      expect(busy.headers['retry-after']).toBe('1');
+      expect(busy.headers['set-cookie']).toBeUndefined();
+      await Promise.all(saturating);
+      const login = await busyApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        payload: { password: ADMIN_PASS },
+      });
+      expect(login.statusCode).toBe(200);
+    } finally {
+      await Promise.allSettled(saturating);
+      await busyApp.close();
+    }
+  });
+
+  it('caps team memberships per workspace on person create and on a team-list edit', async () => {
+    const seedSnap = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const seedMemberships = seedSnap.people.reduce((sum, p) => sum + p.teams.length, 0);
+    const teamA = seedSnap.teams[0]!.id;
+    const calId = seedSnap.calendars[0]!.id;
+    // Room for exactly one more membership than the seed holds.
+    const capApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      workspaceLimits: { maxMemberships: seedMemberships + 1 },
+    });
+    try {
+      const p1 = await capApp.inject({
+        method: 'POST',
+        url: '/api/people',
+        payload: {
+          displayName: 'Member Cap One',
+          role: seedSnap.people[0]!.role,
+          calendarId: calId,
+          active: true,
+          teams: [{ teamId: teamA, weight: 1 }],
+        },
+      });
+      expect(p1.statusCode).toBe(201);
+      const cookie = extractCookieHeader(p1.headers['set-cookie'], 'wp_sandbox')!;
+      const sandbox = (
+        await capApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie } })
+      ).json<WorkspaceSnapshot>();
+      const sTeamA = sandbox.teams.find((t) => t.name === seedSnap.teams[0]!.name)!.id;
+      const sTeamB = sandbox.teams.find((t) => t.name === seedSnap.teams[1]!.name)!.id;
+      const sCal = sandbox.calendars[0]!.id;
+      const createdId = sandbox.people.find((p) => p.displayName === 'Member Cap One')!.id;
+
+      const p2 = await capApp.inject({
+        method: 'POST',
+        url: '/api/people',
+        headers: { cookie },
+        payload: {
+          displayName: 'Member Cap Two',
+          role: seedSnap.people[0]!.role,
+          calendarId: sCal,
+          active: true,
+          teams: [{ teamId: sTeamA, weight: 1 }],
+        },
+      });
+      expect(p2.statusCode).toBe(400);
+      expect(p2.json<{ error: string }>().error).toMatch(/team memberships/i);
+
+      // Replacing a person's list counts the new list instead of the old one: same size passes,
+      // one more fails.
+      const swap = await capApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${createdId}`,
+        headers: { cookie },
+        payload: { teams: [{ teamId: sTeamB, weight: 1 }] },
+      });
+      expect(swap.statusCode).toBe(200);
+      const grow = await capApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${createdId}`,
+        headers: { cookie },
+        payload: {
+          teams: [
+            { teamId: sTeamA, weight: 0.5 },
+            { teamId: sTeamB, weight: 0.5 },
+          ],
+        },
+      });
+      expect(grow.statusCode).toBe(400);
+      expect(grow.json<{ error: string }>().error).toMatch(/team memberships/i);
+    } finally {
+      await capApp.close();
+    }
+  });
+
   it('guards against empty PATCH, default clobbering, concurrent reset, CSRF Origin, and X-Forwarded-For spoofing', async () => {
     const isolatedApp = buildApp({
       logger: false,
@@ -1079,6 +1246,41 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     ).json<WorkspaceSnapshot>();
     // Apply must have seen the edit and put the slot back on the rotation's team.
     expect(after.deploySlots.find((s) => s.id === target.id)!.leadTeamId).toBe(plannedTeamId);
+
+    // Apply takes the workspace lock before the slots, the order every path that locks both
+    // follows (AGENTS.md): while another transaction holds the workspace row, apply waits.
+    const workspaceId = target.workspaceId;
+    let releaseWorkspace!: () => void;
+    const workspaceGate = new Promise<void>((r) => {
+      releaseWorkspace = r;
+    });
+    let workspaceLocked!: () => void;
+    const workspaceLockTaken = new Promise<void>((r) => {
+      workspaceLocked = r;
+    });
+    const workspaceHolder = dbHandle.sql.begin(async (tx) => {
+      await tx`SELECT id FROM workspaces WHERE id = ${workspaceId} FOR NO KEY UPDATE`;
+      workspaceLocked();
+      await workspaceGate;
+    });
+    await workspaceLockTaken;
+    let thirdDone = false;
+    const third = app
+      .inject({
+        method: 'POST',
+        url: '/api/deploy-slots/rotation/apply',
+        headers: { cookie },
+        payload: { anchorSlotId: target.id, teamId: plannedTeamId },
+      })
+      .then((res) => {
+        thirdDone = true;
+        return res;
+      });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(thirdDone).toBe(false);
+    releaseWorkspace();
+    await workspaceHolder;
+    expect((await third).statusCode).toBe(200);
   });
 
   it('imports Team Planning workbooks with forced anonymization into a sandbox and exports them back (work-planner:WORK-PLANNER-U4)', async () => {
@@ -1588,5 +1790,209 @@ describe.skipIf(!TEST_DATABASE_URL)('Postgres migrations, seed, sandbox & REST A
     ).json<WorkspaceSnapshot>();
     expect(canonicalAfter.planningItems).toHaveLength(canonicalBefore.planningItems.length);
     expect(canonicalAfter.deploySlots).toHaveLength(canonicalBefore.deploySlots.length);
+  });
+
+  it('hardens cache headers on exports, rate-limits expensive read/preview endpoints, and honors CF-Connecting-IP only behind trusted proxies', async () => {
+    const hardenedApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      adminPassword: ADMIN_PASS,
+      sessionSecret: 'integration-session-secret-at-least-16!',
+      trustProxy: 'loopback, uniquelocal',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      rateLimits: {
+        loginMaxPerWindow: 2,
+        readMaxPerWindow: 3,
+        writeMaxPerWindow: 50,
+        exportMaxPerWindow: 10,
+      },
+    });
+
+    try {
+      // #1: GET /api/export.xlsx and /api/export.json and /api/workspace prevent Cloudflare/browser caching
+      const xlsxRes = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/export.xlsx',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.10' },
+      });
+      expect(xlsxRes.statusCode).toBe(200);
+      expect(xlsxRes.headers['cache-control']).toBe('private, no-store');
+      expect(String(xlsxRes.headers.vary)).toContain('Cookie');
+
+      const jsonRes = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/export.json',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.10' },
+      });
+      expect(jsonRes.statusCode).toBe(200);
+      expect(jsonRes.headers['cache-control']).toBe('private, no-store');
+      expect(String(jsonRes.headers.vary)).toContain('Cookie');
+
+      // #2: Expensive read/compute endpoints enforce readMaxPerWindow per client IP
+      for (const url of [
+        '/api/workspace',
+        '/api/capacity?from=2026-12-01&to=2026-12-14',
+        '/api/findings?from=2026-12-01&to=2026-12-14',
+      ]) {
+        const ok = await hardenedApp.inject({
+          method: 'GET',
+          url,
+          remoteAddress: '10.42.0.10',
+          headers: { 'cf-connecting-ip': '198.51.100.20' },
+        });
+        expect(ok.statusCode).toBe(200);
+      }
+      const readThrottled = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/capacity?from=2026-12-01&to=2026-12-14',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.20' },
+      });
+      expect(readThrottled.statusCode).toBe(429);
+      expect(readThrottled.headers['retry-after']).toBeTruthy();
+
+      // #4: Another visitor behind the same internal gateway IP (10.42.0.10) with a different CF-Connecting-IP is NOT throttled!
+      const otherVisitor = await hardenedApp.inject({
+        method: 'GET',
+        url: '/api/capacity?from=2026-12-01&to=2026-12-14',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '198.51.100.21' },
+      });
+      expect(otherVisitor.statusCode).toBe(200);
+
+      // #4: Direct untrusted public peer spoofing CF-Connecting-IP cannot bypass loginLimiter
+      for (let i = 0; i < 2; i++) {
+        const bad = await hardenedApp.inject({
+          method: 'POST',
+          url: '/api/admin/login',
+          remoteAddress: '203.0.113.88',
+          headers: { 'cf-connecting-ip': `198.51.100.${50 + i}` },
+          payload: { password: 'wrong-password-attempt' },
+        });
+        expect(bad.statusCode).toBe(401);
+      }
+      const spoofBlocked = await hardenedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        remoteAddress: '203.0.113.88',
+        headers: { 'cf-connecting-ip': '198.51.100.99' },
+        payload: { password: ADMIN_PASS },
+      });
+      expect(spoofBlocked.statusCode).toBe(429);
+
+      // #4: Rotating host addresses inside the same IPv6 /64 shares a single rate-limit bucket
+      for (const addr of ['2001:db8:cafe:7::1', '2001:db8:cafe:7:dead:beef:1234:5678']) {
+        const res = await hardenedApp.inject({
+          method: 'POST',
+          url: '/api/admin/login',
+          remoteAddress: '10.42.0.10',
+          headers: { 'cf-connecting-ip': addr },
+          payload: { password: 'wrong-password-attempt' },
+        });
+        expect(res.statusCode).toBe(401);
+      }
+      const ipv6SubnetBlocked = await hardenedApp.inject({
+        method: 'POST',
+        url: '/api/admin/login',
+        remoteAddress: '10.42.0.10',
+        headers: { 'cf-connecting-ip': '2001:db8:cafe:7::ffff' },
+        payload: { password: ADMIN_PASS },
+      });
+      expect(ipv6SubnetBlocked.statusCode).toBe(429);
+    } finally {
+      await hardenedApp.close();
+    }
+
+    // #2: Per-workspace CRUD row caps reject unbounded entity growth in sandboxes
+    const seedSnap = (await app.inject({ method: 'GET', url: '/api/workspace' })).json<WorkspaceSnapshot>();
+    const seedRoleCount = new Set([
+      ...seedSnap.people.map((person) => person.role),
+      ...seedSnap.roleCapacityRules.map((rule) => rule.role),
+    ]).size;
+    const maxTeamsCap = seedSnap.teams.length + 1;
+    const maxRolesCap = seedRoleCount + 1;
+
+    const rowCappedApp = buildApp({
+      logger: false,
+      db: dbHandle.db,
+      checkDb: dbHandle.checkHealth,
+      nodeEnv: 'test',
+      sandboxTtlMs: 24 * 60 * 60 * 1000,
+      sandboxMaxActive: 5,
+      workspaceLimits: {
+        maxTeams: maxTeamsCap,
+        maxRoles: maxRolesCap,
+      },
+    });
+    try {
+      const t1 = await rowCappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        payload: { name: 'Cap Team One', shortCode: 'CT1', color: '#2563eb' },
+      });
+      expect(t1.statusCode).toBe(201);
+      const capCookie = extractCookieHeader(t1.headers['set-cookie'], 'wp_sandbox')!;
+
+      const t2 = await rowCappedApp.inject({
+        method: 'POST',
+        url: '/api/teams',
+        headers: { cookie: capCookie },
+        payload: { name: 'Cap Team Two', shortCode: 'CT2', color: '#16a34a' },
+      });
+      expect(t2.statusCode).toBe(400);
+      expect(t2.json<{ error: string }>().error).toMatch(new RegExp(`limit of ${maxTeamsCap} teams`, 'i'));
+
+      const sandboxSnap = (await rowCappedApp.inject({ method: 'GET', url: '/api/workspace', headers: { cookie: capCookie } })).json<WorkspaceSnapshot>();
+      const calId = sandboxSnap.calendars[0]!.id;
+      const p1 = await rowCappedApp.inject({
+        method: 'POST',
+        url: '/api/people',
+        headers: { cookie: capCookie },
+        payload: {
+          displayName: 'Sole Role Holder',
+          role: 'BrandNewRoleA',
+          calendarId: calId,
+          active: true,
+          teams: [],
+        },
+      });
+      expect(p1.statusCode).toBe(201);
+      const solePersonId = p1.json<{ id: string }>().id;
+
+      const r2 = await rowCappedApp.inject({
+        method: 'PUT',
+        url: '/api/role-rules',
+        headers: { cookie: capCookie },
+        payload: { role: 'BrandNewRoleB', minAvailableWeekdays: 1, minAvailableDeployDays: 1 },
+      });
+      expect(r2.statusCode).toBe(400);
+      expect(r2.json<{ error: string }>().error).toMatch(/distinct roles/i);
+
+      // Renaming the sole holder of a role while at maxRoles must succeed (net distinct roles unchanged)
+      const renameRes = await rowCappedApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${solePersonId}`,
+        headers: { cookie: capCookie },
+        payload: { role: 'RenamedRoleA' },
+      });
+      expect(renameRes.statusCode).toBe(200);
+
+      // Changing a person whose current role is still held elsewhere to a brand-new role at the cap still fails
+      const sharedHolder = sandboxSnap.people[0]!;
+      const sharedRenameRes = await rowCappedApp.inject({
+        method: 'PATCH',
+        url: `/api/people/${sharedHolder.id}`,
+        headers: { cookie: capCookie },
+        payload: { role: 'BrandNewRoleC' },
+      });
+      expect(sharedRenameRes.statusCode).toBe(400);
+    } finally {
+      await rowCappedApp.close();
+    }
   });
 });

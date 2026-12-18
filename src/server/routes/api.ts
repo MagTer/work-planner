@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, lte, ne } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import {
@@ -48,11 +48,17 @@ import {
 } from '../../shared/index.js';
 import {
   ADMIN_COOKIE_NAME,
+  AdminPasswordCheckBusyError,
+  compileTrustProxy,
   createAdminSessionToken,
   isSameOriginRequest,
+  MAX_PASSWORD_BYTES,
+  rateLimitKeyFromIp,
+  resolveClientIp,
   SANDBOX_COOKIE_NAME,
   shouldUseSecureCookie,
   SlidingWindowRateLimiter,
+  type TrustProxyConfig,
   verifyAdminPassword,
   verifyAdminSessionToken,
 } from '../auth.js';
@@ -72,7 +78,7 @@ import {
 import { resetCanonicalWorkspace } from '../db/seed.js';
 import { replaceWorkspaceContents } from '../xlsx/commit.js';
 import { buildJsonExport, buildWorkbookXlsx, ExportTooLargeError } from '../xlsx/export.js';
-import { ImportError, importTeamPlanning } from '../xlsx/import.js';
+import { IMPORT_LIMITS, ImportError, importTeamPlanning } from '../xlsx/import.js';
 import { readWorkbook, XLSX_LIMITS, XlsxError } from '../xlsx/workbook.js';
 import {
   buildSessionInfo,
@@ -87,20 +93,47 @@ import {
   type WorkspaceRecord,
 } from '../sandbox.js';
 
+export interface WorkspaceLimits {
+  maxTeams: number;
+  maxPeople: number;
+  maxRoles: number;
+  maxMemberships: number;
+  maxCalendars: number;
+  maxHolidayEntries: number;
+  maxAbsences: number;
+  maxDeploySlots: number;
+  maxPlanningItems: number;
+}
+
+export const DEFAULT_WORKSPACE_LIMITS: WorkspaceLimits = {
+  maxTeams: IMPORT_LIMITS.maxTeams,
+  maxPeople: IMPORT_LIMITS.maxPeople,
+  maxRoles: IMPORT_LIMITS.maxRoles,
+  maxMemberships: IMPORT_LIMITS.maxMemberships,
+  maxCalendars: 50,
+  maxHolidayEntries: IMPORT_LIMITS.maxHolidayEntries,
+  maxAbsences: IMPORT_LIMITS.maxAbsences,
+  maxDeploySlots: IMPORT_LIMITS.maxDeploySlots,
+  maxPlanningItems: IMPORT_LIMITS.maxPlanningItems,
+};
+
 export interface ApiPluginOptions {
   db: AppDatabase;
   nodeEnv: string;
   adminPassword?: string;
   sessionSecret?: string;
+  trustProxy?: TrustProxyConfig;
   sandboxTtlMs: number;
   sandboxMaxActive: number;
   rateLimits?: {
     loginMaxPerWindow?: number;
+    readMaxPerWindow?: number;
     writeMaxPerWindow?: number;
     forkMaxPerWindow?: number;
     importMaxPerWindow?: number;
     exportMaxPerWindow?: number;
   };
+  workspaceLimits?: Partial<WorkspaceLimits>;
 }
 
 interface WriteContext {
@@ -112,7 +145,13 @@ interface WriteContext {
 
 const idParamSchema = z.object({ id: uuidSchema });
 
-const loginBodySchema = z.object({ password: z.string().min(1).max(256) });
+// Counted in UTF-8 bytes, the unit of the startup bound and of the hash bound (auth.ts).
+const loginBodySchema = z.object({
+  password: z
+    .string()
+    .min(1)
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_PASSWORD_BYTES),
+});
 
 const dateRangeQuerySchema = z.object({
   from: isoDateSchema.optional(),
@@ -222,10 +261,16 @@ export function registerApiRoutes(
   options: ApiPluginOptions,
 ): void {
   const { db } = options;
+  const limits: WorkspaceLimits = { ...DEFAULT_WORKSPACE_LIMITS, ...options.workspaceLimits };
+  const isTrustedPeer = compileTrustProxy(options.trustProxy);
 
   const loginLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.loginMaxPerWindow ?? 10,
     windowMs: 5 * 60 * 1000,
+  });
+  const readLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimits?.readMaxPerWindow ?? 300,
+    windowMs: 60 * 1000,
   });
   const writeLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimits?.writeMaxPerWindow ?? 120,
@@ -261,7 +306,7 @@ export function registerApiRoutes(
   }
 
   function clientIpKey(request: FastifyRequest): string {
-    return request.ip || 'unknown';
+    return rateLimitKeyFromIp(resolveClientIp(request, isTrustedPeer));
   }
 
   function adminCookieOptions(request: FastifyRequest) {
@@ -293,6 +338,19 @@ export function registerApiRoutes(
     return true;
   }
 
+  function enforceReadRateLimit(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): boolean {
+    const res = readLimiter.check(clientIpKey(request));
+    if (!res.allowed) {
+      reply.header('Retry-After', String(res.retryAfterSec));
+      reply.code(429).send({ error: 'Too many requests' });
+      return false;
+    }
+    return true;
+  }
+
   function enforceWriteRateLimit(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -304,6 +362,70 @@ export function registerApiRoutes(
       return false;
     }
     return true;
+  }
+
+  async function lockWorkspaceForCount(tx: AppDatabase, workspaceId: string): Promise<void> {
+    await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .for('no key update');
+  }
+
+  // Caller holds the workspace lock (lockWorkspaceForCount). Counts every person_teams row in
+  // the workspace except the person whose list is being replaced, plus the incoming list.
+  async function assertMembershipsWithinWorkspaceLimit(
+    tx: AppDatabase,
+    workspaceId: string,
+    incoming: number,
+    replacingPersonId?: string,
+  ): Promise<void> {
+    if (incoming === 0) return;
+    const [row] = await tx
+      .select({ total: count() })
+      .from(personTeams)
+      .innerJoin(people, eq(personTeams.personId, people.id))
+      .where(
+        replacingPersonId === undefined
+          ? eq(people.workspaceId, workspaceId)
+          : and(eq(people.workspaceId, workspaceId), ne(personTeams.personId, replacingPersonId)),
+      );
+    if ((row?.total ?? 0) + incoming > limits.maxMemberships) {
+      throw new ApiHttpError(
+        400,
+        `Workspace limit of ${limits.maxMemberships} team memberships reached`,
+      );
+    }
+  }
+
+  async function assertRoleWithinWorkspaceLimit(
+    tx: AppDatabase,
+    workspaceId: string,
+    candidateRole: string,
+    excludePersonId?: string,
+  ): Promise<void> {
+    const peopleFilter = excludePersonId
+      ? and(eq(people.workspaceId, workspaceId), ne(people.id, excludePersonId))
+      : eq(people.workspaceId, workspaceId);
+    const [personRoleRows, ruleRoleRows] = await Promise.all([
+      tx
+        .selectDistinct({ role: people.role })
+        .from(people)
+        .where(peopleFilter),
+      tx
+        .selectDistinct({ role: roleCapacityRules.role })
+        .from(roleCapacityRules)
+        .where(eq(roleCapacityRules.workspaceId, workspaceId)),
+    ]);
+    const existingRoles = new Set<string>();
+    for (const r of personRoleRows) existingRoles.add(r.role);
+    for (const r of ruleRoleRows) existingRoles.add(r.role);
+    if (!existingRoles.has(candidateRole) && existingRoles.size >= limits.maxRoles) {
+      throw new ApiHttpError(
+        400,
+        `Workspace limit of ${limits.maxRoles} distinct roles reached`,
+      );
+    }
   }
 
   async function withWriteContext<T>(
@@ -402,7 +524,16 @@ export function registerApiRoutes(
 
     try {
       const { password } = loginBodySchema.parse(request.body);
-      if (!verifyAdminPassword(password, options.adminPassword)) {
+      let valid: boolean;
+      try {
+        valid = await verifyAdminPassword(password, options.adminPassword, options.sessionSecret);
+      } catch (err) {
+        if (!(err instanceof AdminPasswordCheckBusyError)) throw err;
+        // The password was never compared: say so, so the right password is not read as wrong.
+        reply.header('Retry-After', '1');
+        return reply.code(503).send({ error: 'Login temporarily unavailable, try again' });
+      }
+      if (!valid) {
         return reply.code(401).send({ error: 'Invalid credentials' });
       }
 
@@ -468,7 +599,8 @@ export function registerApiRoutes(
 
   // --- Full workspace snapshot ---
 
-  app.get('/api/workspace', async (request) => {
+  app.get('/api/workspace', async (request, reply) => {
+    if (!enforceReadRateLimit(request, reply)) return;
     const isAdmin = isAdminRequest(request);
     const workspace = await resolveReadWorkspace(
       db,
@@ -495,21 +627,31 @@ export function registerApiRoutes(
     try {
       const body = createTeamSchema.parse(request.body);
       return await withWriteContext(request, reply, async (ctx) => {
+        const created = await db.transaction(async (tx) => {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
+          const [rowCount] = await tx
+            .select({ total: count() })
+            .from(teams)
+            .where(eq(teams.workspaceId, ctx.workspace.id));
+          if ((rowCount?.total ?? 0) >= limits.maxTeams) {
+            throw new ApiHttpError(400, `Workspace limit of ${limits.maxTeams} teams reached`);
+          }
+          const [row] = await tx
+            .insert(teams)
+            .values({
+              workspaceId: ctx.workspace.id,
+              name: body.name,
+              shortCode: body.shortCode,
+              color: body.color,
+              participatesInDeployRotation: body.participatesInDeployRotation,
+              rotationOrder: body.rotationOrder ?? null,
+              minDevsOnDeploy: body.minDevsOnDeploy,
+            })
+            .returning();
+          return row;
+        });
 
-      const [created] = await db
-        .insert(teams)
-        .values({
-          workspaceId: ctx.workspace.id,
-          name: body.name,
-          shortCode: body.shortCode,
-          color: body.color,
-          participatesInDeployRotation: body.participatesInDeployRotation,
-          rotationOrder: body.rotationOrder ?? null,
-          minDevsOnDeploy: body.minDevsOnDeploy,
-        })
-        .returning();
-
-      return { status: 201, body: created };
+        return { status: 201, body: created };
       });
     } catch (err) {
       return handleApiError(err, reply);
@@ -643,6 +785,17 @@ export function registerApiRoutes(
       }
 
       const created = await db.transaction(async (tx) => {
+        await lockWorkspaceForCount(tx, ctx.workspace.id);
+        const [peopleCount] = await tx
+          .select({ total: count() })
+          .from(people)
+          .where(eq(people.workspaceId, ctx.workspace.id));
+        if ((peopleCount?.total ?? 0) >= limits.maxPeople) {
+          throw new ApiHttpError(400, `Workspace limit of ${limits.maxPeople} people reached`);
+        }
+        await assertRoleWithinWorkspaceLimit(tx, ctx.workspace.id, body.role);
+        await assertMembershipsWithinWorkspaceLimit(tx, ctx.workspace.id, remappedTeams.length);
+
         const [person] = await tx
           .insert(people)
           .values({
@@ -728,6 +881,9 @@ export function registerApiRoutes(
       }
 
       const updated = await db.transaction(async (tx) => {
+        if (body.role !== undefined || remappedTeams !== undefined) {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
+        }
         const [existing] = await tx
           .select()
           .from(people)
@@ -736,6 +892,9 @@ export function registerApiRoutes(
           )
           .limit(1);
         if (!existing) return null;
+        if (body.role !== undefined && body.role !== existing.role) {
+          await assertRoleWithinWorkspaceLimit(tx, ctx.workspace.id, body.role, existing.id);
+        }
 
         const patch: Partial<typeof people.$inferInsert> = {};
         if (body.displayName !== undefined) patch.displayName = body.displayName;
@@ -758,6 +917,12 @@ export function registerApiRoutes(
 
         let teamList: Array<{ teamId: string; weight: number }>;
         if (remappedTeams !== undefined) {
+          await assertMembershipsWithinWorkspaceLimit(
+            tx,
+            ctx.workspace.id,
+            remappedTeams.length,
+            targetId,
+          );
           await tx.delete(personTeams).where(eq(personTeams.personId, targetId));
           if (remappedTeams.length > 0) {
             await tx.insert(personTeams).values(
@@ -841,17 +1006,30 @@ export function registerApiRoutes(
     try {
       const body = createHolidayCalendarSchema.parse(request.body);
       return await withWriteContext(request, reply, async (ctx) => {
+        const created = await db.transaction(async (tx) => {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
+          const [calCount] = await tx
+            .select({ total: count() })
+            .from(holidayCalendars)
+            .where(eq(holidayCalendars.workspaceId, ctx.workspace.id));
+          if ((calCount?.total ?? 0) >= limits.maxCalendars) {
+            throw new ApiHttpError(
+              400,
+              `Workspace limit of ${limits.maxCalendars} calendars reached`,
+            );
+          }
+          const [row] = await tx
+            .insert(holidayCalendars)
+            .values({
+              workspaceId: ctx.workspace.id,
+              code: body.code,
+              name: body.name,
+            })
+            .returning();
+          return row;
+        });
 
-      const [created] = await db
-        .insert(holidayCalendars)
-        .values({
-          workspaceId: ctx.workspace.id,
-          code: body.code,
-          name: body.name,
-        })
-        .returning();
-
-      return { status: 201, body: { ...created, entries: [] } };
+        return { status: 201, body: { ...created, entries: [] } };
       });
     } catch (err) {
       return handleApiError(err, reply);
@@ -937,16 +1115,31 @@ export function registerApiRoutes(
         .limit(1);
       if (!cal) throw new ApiHttpError(404, 'Calendar not found');
 
-      const [created] = await db
-        .insert(holidayEntries)
-        .values({
-          calendarId,
-          startDate: body.startDate,
-          endDate: body.endDate,
-          name: body.name,
-          kind: body.kind,
-        })
-        .returning();
+      const created = await db.transaction(async (tx) => {
+        await lockWorkspaceForCount(tx, ctx.workspace.id);
+        const [entryCount] = await tx
+          .select({ total: count() })
+          .from(holidayEntries)
+          .innerJoin(holidayCalendars, eq(holidayEntries.calendarId, holidayCalendars.id))
+          .where(eq(holidayCalendars.workspaceId, ctx.workspace.id));
+        if ((entryCount?.total ?? 0) >= limits.maxHolidayEntries) {
+          throw new ApiHttpError(
+            400,
+            `Workspace limit of ${limits.maxHolidayEntries} holiday entries reached`,
+          );
+        }
+        const [row] = await tx
+          .insert(holidayEntries)
+          .values({
+            calendarId,
+            startDate: body.startDate,
+            endDate: body.endDate,
+            name: body.name,
+            kind: body.kind,
+          })
+          .returning();
+        return row;
+      });
 
       return { status: 201, body: created };
       });
@@ -1089,16 +1282,31 @@ export function registerApiRoutes(
         throw new ApiHttpError(400, 'Invalid personId for workspace');
       }
 
-      const [created] = await db
-        .insert(absences)
-        .values({
-          personId,
-          startDate: body.startDate,
-          endDate: body.endDate,
-          status: body.status,
-          note: body.note ?? null,
-        })
-        .returning();
+      const created = await db.transaction(async (tx) => {
+        await lockWorkspaceForCount(tx, ctx.workspace.id);
+        const [absCount] = await tx
+          .select({ total: count() })
+          .from(absences)
+          .innerJoin(people, eq(absences.personId, people.id))
+          .where(eq(people.workspaceId, ctx.workspace.id));
+        if ((absCount?.total ?? 0) >= limits.maxAbsences) {
+          throw new ApiHttpError(
+            400,
+            `Workspace limit of ${limits.maxAbsences} absences reached`,
+          );
+        }
+        const [row] = await tx
+          .insert(absences)
+          .values({
+            personId,
+            startDate: body.startDate,
+            endDate: body.endDate,
+            status: body.status,
+            note: body.note ?? null,
+          })
+          .returning();
+        return row;
+      });
 
       return { status: 201, body: created };
       });
@@ -1191,6 +1399,7 @@ export function registerApiRoutes(
       return await withWriteContext(request, reply, async (ctx) => {
         const personId = remapId(ctx, body.personId);
         const result = await db.transaction(async (tx) => {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
           const [person] = await tx
             .select({ id: people.id })
             .from(people)
@@ -1207,6 +1416,21 @@ export function registerApiRoutes(
             existing.map((a) => ({ ...a, status: a.status as AbsenceStatus })),
             { ...body, personId },
           );
+          if (plan.creates.length > plan.deletes.length) {
+            const [absCount] = await tx
+              .select({ total: count() })
+              .from(absences)
+              .innerJoin(people, eq(absences.personId, people.id))
+              .where(eq(people.workspaceId, ctx.workspace.id));
+            const nextTotal =
+              (absCount?.total ?? 0) - plan.deletes.length + plan.creates.length;
+            if (nextTotal > limits.maxAbsences) {
+              throw new ApiHttpError(
+                400,
+                `Workspace limit of ${limits.maxAbsences} absences reached`,
+              );
+            }
+          }
 
           if (plan.deletes.length > 0) {
             await tx.delete(absences).where(inArray(absences.id, plan.deletes));
@@ -1262,22 +1486,27 @@ export function registerApiRoutes(
       const body = upsertRoleCapacityRuleSchema.parse(request.body);
       return await withWriteContext(request, reply, async (ctx) => {
 
-      const [upserted] = await db
-        .insert(roleCapacityRules)
-        .values({
-          workspaceId: ctx.workspace.id,
-          role: body.role,
-          minAvailableWeekdays: body.minAvailableWeekdays,
-          minAvailableDeployDays: body.minAvailableDeployDays,
-        })
-        .onConflictDoUpdate({
-          target: [roleCapacityRules.workspaceId, roleCapacityRules.role],
-          set: {
+      const upserted = await db.transaction(async (tx) => {
+        await lockWorkspaceForCount(tx, ctx.workspace.id);
+        await assertRoleWithinWorkspaceLimit(tx, ctx.workspace.id, body.role);
+        const [row] = await tx
+          .insert(roleCapacityRules)
+          .values({
+            workspaceId: ctx.workspace.id,
+            role: body.role,
             minAvailableWeekdays: body.minAvailableWeekdays,
             minAvailableDeployDays: body.minAvailableDeployDays,
-          },
-        })
-        .returning();
+          })
+          .onConflictDoUpdate({
+            target: [roleCapacityRules.workspaceId, roleCapacityRules.role],
+            set: {
+              minAvailableWeekdays: body.minAvailableWeekdays,
+              minAvailableDeployDays: body.minAvailableDeployDays,
+            },
+          })
+          .returning();
+        return row;
+      });
 
       return { status: 200, body: upserted };
       });
@@ -1368,17 +1597,31 @@ export function registerApiRoutes(
         }
       }
 
-      const [created] = await db
-        .insert(deploySlots)
-        .values({
-          workspaceId: ctx.workspace.id,
-          deployDate: body.deployDate,
-          status: body.status,
-          leadTeamId,
-          leadPersonId,
-          comment: body.comment ?? null,
-        })
-        .returning();
+      const created = await db.transaction(async (tx) => {
+        await lockWorkspaceForCount(tx, ctx.workspace.id);
+        const [slotCount] = await tx
+          .select({ total: count() })
+          .from(deploySlots)
+          .where(eq(deploySlots.workspaceId, ctx.workspace.id));
+        if ((slotCount?.total ?? 0) >= limits.maxDeploySlots) {
+          throw new ApiHttpError(
+            400,
+            `Workspace limit of ${limits.maxDeploySlots} deploy slots reached`,
+          );
+        }
+        const [row] = await tx
+          .insert(deploySlots)
+          .values({
+            workspaceId: ctx.workspace.id,
+            deployDate: body.deployDate,
+            status: body.status,
+            leadTeamId,
+            leadPersonId,
+            comment: body.comment ?? null,
+          })
+          .returning();
+        return row;
+      });
 
       return { status: 201, body: created };
       });
@@ -1500,6 +1743,7 @@ export function registerApiRoutes(
 
   app.get('/api/capacity', async (request, reply) => {
     try {
+      if (!enforceReadRateLimit(request, reply)) return;
       const query = capacityQuerySchema.parse(request.query);
       assertRangeWithinLimit(query.from, query.to);
       const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
@@ -1520,6 +1764,7 @@ export function registerApiRoutes(
 
   app.get('/api/findings', async (request, reply) => {
     try {
+      if (!enforceReadRateLimit(request, reply)) return;
       const query = findingsQuerySchema.parse(request.query);
       const today = query.today ?? todayInTimeZone(new Date(), OPERATIONS_TIME_ZONE);
       const from = query.from ?? today;
@@ -1535,6 +1780,7 @@ export function registerApiRoutes(
 
   app.get('/api/deploy-slots/:id/lead-candidates', async (request, reply) => {
     try {
+      if (!enforceReadRateLimit(request, reply)) return;
       const { id } = idParamSchema.parse(request.params);
       const { roles } = leadCandidatesQuerySchema.parse(request.query);
       const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
@@ -1549,6 +1795,8 @@ export function registerApiRoutes(
 
   app.post('/api/deploy-slots/rotation/preview', async (request, reply) => {
     try {
+      if (!enforceSameOrigin(request, reply)) return;
+      if (!enforceReadRateLimit(request, reply)) return;
       const body = rotationRequestSchema.parse(request.body);
       const workspace = await resolveReadWorkspace(db, request.cookies[SANDBOX_COOKIE_NAME]);
       const index = await loadEngineIndex(workspace);
@@ -1571,7 +1819,10 @@ export function registerApiRoutes(
         // planned from an earlier read, a slot edited concurrently would be judged "unchanged"
         // from stale data and skipped, or its lead kept or cleared on the wrong basis.
         // Measured: the integration test with a held row lock failed before this (2026-11-30).
+        // The workspace row is locked before the slots, the order every other path that locks
+        // both takes (bootstrap apply, capped creates, import commit, workspace deletion).
         const changes = await db.transaction(async (tx) => {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
           await tx
             .select({ id: deploySlots.id })
             .from(deploySlots)
@@ -1729,6 +1980,8 @@ export function registerApiRoutes(
 
   app.post('/api/planning-items/bootstrap/preview', async (request, reply) => {
     try {
+      if (!enforceSameOrigin(request, reply)) return;
+      if (!enforceReadRateLimit(request, reply)) return;
       const body = bootstrapYearRequestSchema.parse(request.body);
       const workspace = await resolveReadWorkspace(
         db,
@@ -1779,6 +2032,24 @@ export function registerApiRoutes(
             throw new ApiHttpError(
               400,
               `Bootstrap would create ${plan.deploySlotsToCreate.length} deploy slots, exceeding the limit of ${MAX_BOOTSTRAP_DEPLOY_SLOTS} per request`,
+            );
+          }
+          if (
+            index.workspace.planningItems.length + plan.planningItemsToCreate.length >
+            limits.maxPlanningItems
+          ) {
+            throw new ApiHttpError(
+              400,
+              `Workspace limit of ${limits.maxPlanningItems} planning items reached`,
+            );
+          }
+          if (
+            index.workspace.deploySlots.length + plan.deploySlotsToCreate.length >
+            limits.maxDeploySlots
+          ) {
+            throw new ApiHttpError(
+              400,
+              `Workspace limit of ${limits.maxDeploySlots} deploy slots reached`,
             );
           }
 
@@ -1871,26 +2142,39 @@ export function registerApiRoutes(
     try {
       const body = createPlanningItemSchema.parse(request.body);
       return await withWriteContext(request, reply, async (ctx) => {
+        const created = await db.transaction(async (tx) => {
+          await lockWorkspaceForCount(tx, ctx.workspace.id);
+          const [itemCount] = await tx
+            .select({ total: count() })
+            .from(planningItems)
+            .where(eq(planningItems.workspaceId, ctx.workspace.id));
+          if ((itemCount?.total ?? 0) >= limits.maxPlanningItems) {
+            throw new ApiHttpError(
+              400,
+              `Workspace limit of ${limits.maxPlanningItems} planning items reached`,
+            );
+          }
+          const [row] = await tx
+            .insert(planningItems)
+            .values({
+              workspaceId: ctx.workspace.id,
+              stream: body.stream,
+              processArea: body.processArea ?? null,
+              title: body.title,
+              startDate: body.startDate,
+              endDate: body.endDate,
+              reminderDate: body.reminderDate ?? null,
+              deadlineDate: body.deadlineDate ?? null,
+              isTentative: body.isTentative,
+              ownerRole: body.ownerRole ?? null,
+              recurrenceRule: body.recurrenceRule ?? null,
+              notes: body.notes ?? null,
+            })
+            .returning();
+          return row;
+        });
 
-      const [created] = await db
-        .insert(planningItems)
-        .values({
-          workspaceId: ctx.workspace.id,
-          stream: body.stream,
-          processArea: body.processArea ?? null,
-          title: body.title,
-          startDate: body.startDate,
-          endDate: body.endDate,
-          reminderDate: body.reminderDate ?? null,
-          deadlineDate: body.deadlineDate ?? null,
-          isTentative: body.isTentative,
-          ownerRole: body.ownerRole ?? null,
-          recurrenceRule: body.recurrenceRule ?? null,
-          notes: body.notes ?? null,
-        })
-        .returning();
-
-      return { status: 201, body: created };
+        return { status: 201, body: created };
       });
     } catch (err) {
       return handleApiError(err, reply);

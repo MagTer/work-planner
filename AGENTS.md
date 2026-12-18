@@ -55,13 +55,15 @@ multi-country holiday calendars, and `.xlsx` import/export).
     (`work-planner:ADR-002`).
   - Client mutations serialize through `useWrite()` (refetching `workspace` before invalidating
     dependent queries after a sandbox-forking write).
-  - Server-side concurrent write locks in PostgreSQL: `POST /api/absences/paint` locks the target
-    `people` row (`FOR UPDATE`); `POST /api/deploy-slots/rotation/apply` locks workspace
-    `deploy_slots` (`ORDER BY id FOR UPDATE`); `POST /api/planning-items/bootstrap/apply` locks
-    `workspaces` (`FOR NO KEY UPDATE`) then `deploy_slots` (`ORDER BY id FOR UPDATE`); and
-    `.xlsx` import commit locks `workspaces` (`FOR UPDATE`). Any new multi-row write touching
-    `deploy_slots` must lock them in `ORDER BY id` order to avoid deadlocks with rotation and
-    bootstrap.
+  - Server-side concurrent write locks in PostgreSQL: workspace-capped creates,
+    `PUT /api/role-rules`, and `PATCH /api/people/:id` role or team-list changes lock `workspaces`
+    (`FOR NO KEY UPDATE`); `POST /api/absences/paint` locks `workspaces` (`FOR NO KEY UPDATE`)
+    then the target `people` row (`FOR UPDATE`); `POST /api/deploy-slots/rotation/apply` locks
+    `workspaces` (`FOR NO KEY UPDATE`) then `deploy_slots` (`ORDER BY id FOR UPDATE`), as does
+    `POST /api/planning-items/bootstrap/apply`; and `.xlsx` import commit locks `workspaces`
+    (`FOR UPDATE`). A transaction that locks `workspaces` and child rows locks `workspaces`
+    first (single-row edits such as `PATCH /api/deploy-slots/:id` lock no workspace at all), and
+    locks `deploy_slots` in `ORDER BY id` order, to avoid deadlocks.
 - **Verification:** `npm ci --ignore-scripts`, `npm run typecheck`, `npm test`, `npm run build`,
   `npm run test:e2e`, and `docker build -t work-planner:ci .` (what `.github/workflows/ci.yml`
   runs).
