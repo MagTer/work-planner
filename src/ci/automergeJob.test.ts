@@ -65,10 +65,14 @@ const BASE: Lock = {
   // peer is not.
   'node_modules/fastify': {
     version: '5.3.2',
-    optionalDependencies: { fsevents: '*' },
-    peerDependencies: { '@tailwindcss/node': '*' },
+    optionalDependencies: { fsevents: '*', '@x/native': '*' },
+    peerDependencies: { '@tailwindcss/node': '*', 'needed-peer': '*' },
     peerDependenciesMeta: { '@tailwindcss/node': { optional: true } },
   },
+  'node_modules/needed-peer': { version: '1.0.0' },
+  // A package for another platform than the runner's, and what only it needs.
+  'node_modules/@x/native': { version: '1.0.0', os: ['darwin'], dependencies: { 'native-helper': '*' } },
+  'node_modules/native-helper': { version: '1.0.0' },
   'node_modules/vite': { version: '8.4.0' },
   'node_modules/tailwindcss': { version: '4.1.4' },
   'node_modules/@tailwindcss/vite': { version: '4.1.4', dependencies: { '@tailwindcss/node': '*' } },
@@ -80,6 +84,12 @@ const BASE: Lock = {
 function bump(key: string, extra: Record<string, unknown> = {}, base: Lock = BASE): Lock {
   const [major, minor, patch] = String(base[key]?.version).split('.');
   return { ...base, [key]: { ...base[key], version: `${major}.${minor}.${parseInt(patch ?? '', 10) + 1}`, ...extra } };
+}
+
+/** native-helper bumped, with @x/native built for the given platform. */
+function helperOf(platform: Record<string, string[]>): Lock {
+  const native = { version: '1.0.0', dependencies: { 'native-helper': '*' }, ...platform };
+  return { ...bump('node_modules/native-helper'), 'node_modules/@x/native': native };
 }
 
 const HOLD = JSON.parse(readFileSync(join(root, '.agent-config.json'), 'utf8')) as { automerge_hold: string[] };
@@ -180,6 +190,11 @@ describe.skipIf(!runnable && !process.env.CI)('the Dependabot auto-merge jobs', 
     ['a major Dependabot calls a patch', bump('node_modules/fastify', { version: '6.0.0' }), {}, undefined, 'a major in the lockfile'],
     ['what only a held package needs', bump('node_modules/@tailwindcss/node'), {}, undefined, 'no check sees it: node_modules/@tailwindcss/node'],
     ['a moved entry with an install script', bump('node_modules/fsevents'), {}, undefined, 'no check sees it: node_modules/fsevents'],
+    ['what only a package for another system needs', bump('node_modules/native-helper'), {}, undefined, 'no check sees it: node_modules/native-helper'],
+    ['what only a package for another processor needs', helperOf({ cpu: ['arm64'] }), {}, undefined, 'no check sees it: node_modules/native-helper'],
+    ['what only a package for another libc needs', helperOf({ libc: ['musl'] }), {}, undefined, 'no check sees it: node_modules/native-helper'],
+    ['what only a package that excludes the runner needs', helperOf({ os: ['!linux'] }), {}, undefined, 'no check sees it: node_modules/native-helper'],
+    ['a moved link, which the walk does not follow', bump('node_modules/needed-peer', { link: true }), {}, undefined, 'no check sees it: node_modules/needed-peer'],
     ['a hold entry with a wildcard', patch, {}, { automerge_hold: ['@babel/*'] }, 'no usable automerge_hold'],
     ['a new package', { ...patch, 'node_modules/left-pad': { version: '1.0.0' } }, {}, undefined, 'new packages: node_modules/left-pad'],
     ['a new install script', bump('node_modules/fastify', { hasInstallScript: true }), {}, undefined, 'new install scripts'],
@@ -200,6 +215,16 @@ describe.skipIf(!runnable && !process.env.CI)('the Dependabot auto-merge jobs', 
     expect(armed()).toBe('false');
     expect(calls()).toContain('pr merge --disable-auto');
     expect(calls()).not.toContain('pr merge --auto');
+  });
+
+  it.each<[string, Lock]>([
+    ['a peer that is not optional', bump('node_modules/needed-peer')],
+    ['a package for another system, which follows the one that lists it', bump('node_modules/@x/native')],
+    ['what a package for the runner needs', helperOf({ os: ['linux'], cpu: ['x64'], libc: ['glibc'] })],
+    ['what a package that excludes another system needs', helperOf({ os: ['!win32'] })],
+  ])('arms %s', (_case, head) => {
+    expect(push(head).out).toContain('armed: merges');
+    expect(armed()).toBe('true');
   });
 
   // The same judgement on this repository's own lockfile and hold list.
