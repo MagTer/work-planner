@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-12-27
 scope: [work-planner]
-rule: "A Dependabot npm patch or minor update in the root directory merges itself once the required checks are green. It waits for a person when it is a major (by Dependabot's update type or by the lockfile), another ecosystem or directory, or unreadable; adds a package or an install script; moves a package in automerge_hold (@fontsource-variable/inter, @tailwindcss/vite, tailwindcss, vite, drizzle-kit, tsx), a package only a held one needs, or an entry that has an install script; or when automerge_hold cannot be read from the default branch. Every push to a Dependabot pull request disarms auto-merge first, and so does a hold; action pins wait for a person, and a release stays a person's."
+rule: "A Dependabot npm patch or minor update in the root directory merges itself once the required checks are green. It waits for a person when it is a major (by Dependabot's update type or by the lockfile), another ecosystem or directory, or unreadable; adds a package or an install script; moves a package in automerge_hold (@fontsource-variable/inter, @tailwindcss/vite, tailwindcss, vite, drizzle-kit, tsx), an entry the checks would not still install without those packages (a package for another platform follows the one that lists it), a link entry, or an entry that has an install script; or when automerge_hold cannot be read from the default branch. Every push to a Dependabot pull request disarms auto-merge first, and so does a hold; action pins wait for a person, and a release stays a person's."
 source: "the operator's signature of agent-config/docs/planning/2026-11-12-dependency-updates-decided-by-tests.md (unit agent-config:DEPENDENCY-UPDATES-U14) and agent-config:ADR-028; the job's detail is homey-mspa:ADR-001's, the hold list is the building session's, from the measurement below"
 ---
 # ADR 006: Dependabot security updates merge themselves
@@ -29,6 +29,17 @@ homey-mspa's (homey-mspa:ADR-001); a fix in one is worth carrying to the other.
 - `automerge_hold` is read from the default branch through the API when the step runs, so no
   pull request widens its own and a re-run does not read an old one. A change to the list does
   not disarm a pull request that is already armed.
+- A moved entry waits unless the checks would still install it with every held package taken
+  away (agent-config:DEPENDENCY-UPDATES-D11's outcome). The job reads that from the merged
+  lockfile on each run: a walk from the direct dependencies that never goes through a held
+  package, never counts an optional peer dependency (npm does not install it for the package
+  that names it), and does not go below a package built for another platform than linux, x64,
+  glibc. The platform package itself follows the one that lists it. A moved link entry waits,
+  since the walk does not follow it, and so does a moved entry with an install script.
+- The other reading of agent-config:DEPENDENCY-UPDATES-D11, that what the code imports without
+  declaring counts as declared, has no case here: the imports, CSS `@import`s and `types=`
+  references in the tracked sources name no package that `package.json` does not declare (read
+  2026-12-27).
 - A major is read from the lockfile's entries as well as from Dependabot's update type. A `0.x`
   minor is not counted as a major.
 - There is no npm entry in `dependabot.yml`, and agent-config:ADR-028 adds none: npm updates
@@ -81,8 +92,7 @@ and produce less or nothing.
 
 What only a held package needs waits with it, `rolldown`, `lightningcss`, `postcss`, `jiti`,
 `@tailwindcss/node` and `@esbuild-kit/*` among them. The job works that out from the lockfile on
-each run. An optional peer does not count as a need: npm does not install it for the package
-that names it.
+each run, so no list of them is kept.
 
 Holding `vite` is the building session's choice, from the run above. Its price is that a `vite`
 security update, and one of what only `vite` needs, waits for a person.
@@ -103,6 +113,11 @@ machine where someone installs without the flag, so the job holds it.
   with every dev dependency, not from the image's `npm ci --omit=dev`.
 - "Went red" shows that a check loads a package, not that it would catch every fault in it.
   Transitive packages were not broken one by one: one that is reachable is not proven loaded.
+- The binaries for other systems (macOS, Windows, other processors) follow the package that
+  lists them and merge with no check having installed them.
+- The runner is taken to be glibc, but `docker build` in `test` installs on Alpine (musl). What
+  only a musl package needs therefore waits although the image build would install it: a hold
+  too many, never a merge too many.
 - A compromised upstream patch or minor that passes the checks and adds nothing reaches `main`
   with no person behind it, and the next release. The release stays a person's (a `v*` tag, and
   the digest pin in `home-server`).
