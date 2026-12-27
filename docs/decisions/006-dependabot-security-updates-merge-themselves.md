@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-12-27
 scope: [work-planner]
-rule: "A Dependabot npm patch or minor update in the root directory merges itself once the required checks are green. It waits for a person when it is a major (by Dependabot's update type or by the lockfile), another ecosystem or directory, or unreadable; adds a package or an install script; moves a package in automerge_hold (@fontsource-variable/inter, @tailwindcss/vite, tailwindcss, drizzle-kit, tsx), a package only a held one needs, or an entry that has an install script; or when automerge_hold cannot be read from the default branch. Every push to a Dependabot pull request disarms auto-merge first, and so does a hold; action pins wait for a person, and a release stays a person's."
+rule: "A Dependabot npm patch or minor update in the root directory merges itself once the required checks are green. It waits for a person when it is a major (by Dependabot's update type or by the lockfile), another ecosystem or directory, or unreadable; adds a package or an install script; moves a package in automerge_hold (@fontsource-variable/inter, @tailwindcss/vite, tailwindcss, vite, drizzle-kit, tsx), a package only a held one needs, or an entry that has an install script; or when automerge_hold cannot be read from the default branch. Every push to a Dependabot pull request disarms auto-merge first, and so does a hold; action pins wait for a person, and a release stays a person's."
 source: "the operator's signature of agent-config/docs/planning/2026-11-12-dependency-updates-decided-by-tests.md (unit agent-config:DEPENDENCY-UPDATES-U14) and agent-config:ADR-028; the job's detail is homey-mspa:ADR-001's, the hold list is the building session's, from the measurement below"
 ---
 # ADR 006: Dependabot security updates merge themselves
@@ -39,18 +39,22 @@ homey-mspa's (homey-mspa:ADR-001); a fix in one is worth carrying to the other.
 Measured 2026-12-27 in a copy of the tree: each direct dependency's code, types, CSS and fonts
 made unusable, one at a time, then `npm run typecheck`, `npm test`, `npm run build` and the
 Playwright suite (in `mcr.microsoft.com/playwright:v1.65.1-noble`, against PostgreSQL 16.14).
-A package that turns one of them red is loaded by the required `test` job. Where a package makes
-something that ships, it was also broken quietly, so that it loads and produces less.
+A package that turns one of them red is loaded by the required `test` job. The packages that
+write the shipped JavaScript, stylesheet or fonts were also broken quietly, so that they load
+and produce less or nothing.
 
 | Package | Broken how | Went red |
 | --- | --- | --- |
-| `fastify`, `@fastify/cookie`, `@fastify/static`, `drizzle-orm`, `fast-xml-parser`, `fflate`, `postgres`, `zod`, `@tanstack/react-query`, `vite` | unusable | typecheck, test, build, e2e |
+| `fastify`, `@fastify/cookie`, `@fastify/static`, `drizzle-orm`, `fast-xml-parser`, `fflate`, `postgres`, `zod`, `@tanstack/react-query` | unusable | typecheck, test, build, e2e |
+| `vite` | unusable | typecheck, test, build, e2e |
+| `vite` | every colour dropped from the CSS it wrote | **nothing** |
 | `react`, `react-dom` | unusable | build, e2e (`react` also test) |
 | `typescript` | unusable | typecheck, build, e2e |
 | `typescript` | every `.js` it emits throws | e2e |
 | `vitest` | unusable | typecheck, test |
 | `@playwright/test` | unusable | typecheck, e2e |
 | `@vitejs/plugin-react` | unusable | typecheck, build, e2e |
+| `@vitejs/plugin-react` | plugin does nothing | nothing; the built JavaScript is byte for byte the same |
 | `@types/node`, `@types/react`, `@types/react-dom` | unusable | typecheck, build |
 | `@fontsource-variable/inter` | unusable | build, e2e |
 | `@fontsource-variable/inter` | stylesheet emptied: no font ships | **nothing** |
@@ -69,11 +73,19 @@ something that ships, it was also broken quietly, so that it loads and produces 
 | `@fontsource-variable/inter` | The image can ship without the UI font (work-planner:ADR-005) with every check green: the emptied stylesheet above. |
 | `tailwindcss` | It writes the stylesheet that ships, and no check judges styling: the removed layers above. |
 | `@tailwindcss/vite` | The same: the dropped colours above. |
+| `vite` | The same: it writes the client bundle and the stylesheet, and the dropped colours above passed. |
 | `drizzle-kit` | No required check runs it; only its types are read. A person runs it to write the migrations in `drizzle/`, which ship in the image. |
-| `tsx` | No required check loads it: the run above. Only `npm run dev:server` does. |
+| `tsx` | No required check loads it: the run above. `npm run dev:server` does, and `drizzle-kit`, which depends on it. |
 
-What only a held package needs waits with it, `@tailwindcss/node`, Tailwind's scanner and
-`@esbuild-kit/*` among them. The job works that out from the lockfile on each run.
+`@vitejs/plugin-react` is not held: a plugin that did nothing left the build as it was.
+
+What only a held package needs waits with it, `rolldown`, `lightningcss`, `postcss`, `jiti`,
+`@tailwindcss/node` and `@esbuild-kit/*` among them. The job works that out from the lockfile on
+each run. An optional peer does not count as a need: npm does not install it for the package
+that names it.
+
+Holding `vite` is the building session's choice, from the run above. Its price is that a `vite`
+security update, and one of what only `vite` needs, waits for a person.
 
 ## `--ignore-scripts` and the image
 
@@ -85,12 +97,12 @@ machine where someone installs without the flag, so the job holds it.
 
 ## Accepted risk and what is not known
 
-- **Styling is not checked**, and holding the three packages above does not close that: `vite`
-  and `lightningcss` also process the stylesheet, and they merge.
+- **Styling is not checked.** The hold list keeps the packages that write the stylesheet with a
+  person; a new check of the styles would be the way to let them merge.
 - **The image is built but never started** by `test`. The e2e suite runs the server from a tree
   with every dev dependency, not from the image's `npm ci --omit=dev`.
 - "Went red" shows that a check loads a package, not that it would catch every fault in it.
-  Transitive packages were not broken one by one, and reachability counts optional peers.
+  Transitive packages were not broken one by one: one that is reachable is not proven loaded.
 - A compromised upstream patch or minor that passes the checks and adds nothing reaches `main`
   with no person behind it, and the next release. The release stays a person's (a `v*` tag, and
   the digest pin in `home-server`).

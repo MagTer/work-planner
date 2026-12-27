@@ -61,8 +61,15 @@ const BASE: Lock = {
       vite: '*',
     },
   },
-  'node_modules/fastify': { version: '5.3.2' },
-  'node_modules/vite': { version: '8.4.0', optionalDependencies: { fsevents: '*' } },
+  // fastify stands for a package the checks load: what it needs is loaded too, an optional
+  // peer is not.
+  'node_modules/fastify': {
+    version: '5.3.2',
+    optionalDependencies: { fsevents: '*' },
+    peerDependencies: { '@tailwindcss/node': '*' },
+    peerDependenciesMeta: { '@tailwindcss/node': { optional: true } },
+  },
+  'node_modules/vite': { version: '8.4.0' },
   'node_modules/tailwindcss': { version: '4.1.4' },
   'node_modules/@tailwindcss/vite': { version: '4.1.4', dependencies: { '@tailwindcss/node': '*' } },
   'node_modules/@tailwindcss/node': { version: '4.1.4' },
@@ -210,10 +217,12 @@ describe.skipIf(!runnable && !process.env.CI)('the Dependabot auto-merge jobs', 
     expect(realPush(`node_modules/${name}`).out).toContain(`${name} is in automerge_hold`);
   });
 
-  it('holds what only a held package needs in the real lockfile', () => {
-    const key = 'node_modules/@esbuild-kit/core-utils';
-    expect(realPush(key).out).toContain(`no check sees it: ${key}`);
-  });
+  it.each(['node_modules/@tailwindcss/node', 'node_modules/jiti'])(
+    'holds %s, which only a held package needs, in the real lockfile',
+    (key) => {
+      expect(realPush(key).out).toContain(`no check sees it: ${key}`);
+    },
+  );
 
   it('takes the hold list the default branch serves, not the one in the old merge commit', () => {
     // "Re-run job" on automerge alone: armed by the earlier run, and no disarm before it.

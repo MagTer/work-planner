@@ -193,8 +193,12 @@ jobs:
                       else (split("node_modules/")[:-1] | join("node_modules/") | rtrimstr("/")) end))
                     | (if . == "" then "" else . + "/" end) + "node_modules/" + $dep
                     | select($y[.] != null));
-                def needs($k): $y[$k] | (.dependencies // {}) + (.devDependencies // {})
-                  + (.optionalDependencies // {}) + (.peerDependencies // {}) | keys[];
+                # An optional peer is no need: npm does not install it for this entry, so it is
+                # here only because something else needs it.
+                def needs($k): $y[$k] | (.peerDependenciesMeta // {}) as $meta
+                  | (.dependencies // {}) + (.devDependencies // {}) + (.optionalDependencies // {})
+                    + ((.peerDependencies // {}) | with_entries(select($meta[.key].optional != true)))
+                  | keys[];
                 { seen: {}, todo: [""] }
                 | until(.todo == [];
                     .todo[0] as $k | .todo |= .[1:]
