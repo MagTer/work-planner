@@ -10,13 +10,17 @@ multi-country holiday calendars, and `.xlsx` import/export).
   since 2026-12-16, a lab-only PoC before that (`work-planner:ADR-001`, amended). The running
   version is the image digest in `home-server`'s `clusters/base/work-planner/app.yaml`.
 - **Decisions & archived plans:** Binding rules live in `docs/decisions/` (`work-planner:ADR-001`..
-  `work-planner:ADR-005`). Closed designs, measurements and open inferences live in
+  `work-planner:ADR-006`). Closed designs, measurements and open inferences live in
   `docs/planning/archive/2026-12-01-work-planner-design.md` (closed 2026-12-01) and
   `docs/planning/archive/2026-12-02-visual-refresh-design.md` (closed 2026-12-02).
 - **Worktrees (`agent-config:ADR-014`):** `~/dev/work-planner` follows `origin/main` and takes no
   commits. Every change happens in `~/worktrees/work-planner-<name>`.
 - **Pull-request gate:** `main` is protected by `pr-gate` (`"review_path": "pr"`). Open a pull
   request for every change; both `test` and `review` checks must pass before merge.
+- **Dependabot npm security updates merge themselves (`work-planner:ADR-006`):** the `disarm` and
+  `automerge` jobs in `.github/workflows/ci.yml`, run by `src/ci/automergeJob.test.ts`.
+  `.agent-config.json`'s `automerge_hold` is what waits for a person; read the ADR's measurement
+  before changing it.
 - **No real PII in git (`work-planner:ADR-002`):** This repository is public. Never commit real
   employee or manager names, emails, or real `.xlsx` uploads as test fixtures; generate synthetic
   fixtures only.
