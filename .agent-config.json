@@ -1,4 +1,5 @@
 {
   "plan_map": "on",
-  "review_path": "pr"
+  "review_path": "pr",
+  "automerge_hold": ["@fontsource-variable/inter", "@tailwindcss/vite", "tailwindcss", "vite", "drizzle-kit", "tsx"]
 }
